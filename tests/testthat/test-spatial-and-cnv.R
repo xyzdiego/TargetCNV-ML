@@ -1,4 +1,4 @@
-test_that("cruce espacial GFF respeta cromosoma armonizado, hebra y deduplicación intra-locus", {
+test_that("cruce espacial GFF (escala cromosómica) respeta hebra, armonización y deduplicación intra-locus", {
   ref_raw <- GenomicRanges::GRanges(
     seqnames = c("Storvum_Chr01", "Storvum_Chr01", "Storvum_Chr02"),
     ranges   = IRanges::IRanges(start = c(1000, 5000, 2000), end = c(2500, 6500, 3500)),
@@ -36,14 +36,14 @@ test_that("cruce espacial GFF respeta cromosoma armonizado, hebra y deduplicaci�
     dict_locus_col = "Locus_Benoit",
     dict_og_col = "OG_Benoit"
   )
-  expect_true(all(clasif$Validacion_Espacial == "TRUE_POSITIVE"))
+  expect_true(all(clasif$Validacion_Espacial == "Homologo_Valido"))
 
-  # Dos contigs sobre el mismo locus Sol01g0010: resolve_redundancies conserva solo el de mayor ref_len_matched y pct_recovered como TP
+  # Dos contigs sobre el mismo locus Sol01g0010: resolve_redundancies conserva solo el de mayor ref_len_matched y pct_recovered
   df_integrado <- data.frame(
     ID_GFF_Compatible       = c("OG0001__00", "OG0001__01", "OG0003__00"),
     Locus_Ref_Limpio        = c("Sol01g0010", "Sol01g0010", NA_character_),
-    Validacion_Espacial     = c("TRUE_POSITIVE", "TRUE_POSITIVE", "FALSE_POSITIVE"),
-    Doble_Control_Biologico = c("1_Hit_Espacial_Valido", "1_Hit_Espacial_Valido", "4_Ruido_Intergenico_o_Intron"),
+    Validacion_Espacial     = c("Homologo_Valido", "Homologo_Valido", "Hit_Espurio"),
+    Doble_Control_Biologico = c("1_Validado_Benoit_Exacto", "1_Validado_Benoit_Exacto", "4_Ruido_Intergenico_o_Intron"),
     pct_identity            = c(97.5, 89.2, 61.0),
     ref_len_matched         = c(450L, 210L, 120L),
     pct_recovered           = c(91.0, 42.0, 25.0),
@@ -53,13 +53,79 @@ test_that("cruce espacial GFF respeta cromosoma armonizado, hebra y deduplicaci�
   )
 
   dedup <- resolve_redundancies(df_integrado, locus_col = "Locus_Ref_Limpio", class_col = "Validacion_Espacial")
-  expect_equal(sum(dedup$Validacion_Espacial == "TRUE_POSITIVE"), 1L)
-  expect_equal(dedup$ID_GFF_Compatible[dedup$Validacion_Espacial == "TRUE_POSITIVE"], "OG0001__00")
+  expect_equal(sum(dedup$Validacion_Espacial == "Homologo_Valido"), 1L)
+  expect_equal(dedup$ID_GFF_Compatible[dedup$Validacion_Espacial == "Homologo_Valido"], "OG0001__00")
   expect_equal(
     dedup$Doble_Control_Biologico[dedup$ID_GFF_Compatible == "OG0001__01"],
-    "5_TP_Redundante_Degradado"
+    "5_Homologo_Redundante_Degradado"
   )
   expect_false(any(grepl("^delta_", colnames(dedup))))
+})
+
+test_that("ruta genome_scale = 'contig' extrae Target multiexón y reconcilia puente 1:N OG<->HOG sin desempate arbitrario", {
+  # Simular 5 registros multiexón en GFF de CAPTUS con formato real de contigs (gNNNN.t1-OG...):
+  # - OG0001461__00 (2 exones) apunta al locus g1001.t1 (subclado hermano HOG_A, n_probes = 1)
+  # - OG0001461__01 apunta al locus g1002.t1 (subclado hermano HOG_B, n_probes = 1) -> ambos deben validarse
+  # - OG0001461__02 apunta a g1003.t1 (HOG extranjero HOG_Z) -> Hit_Espurio (3_Hit_Cruzado_OG_Vecino)
+  # - OG0004244__00 apunta a g1004.t1 (sin anotación en diccionario) -> Hit_Espurio (4_Expansion_No_Anotada_o_Ruido)
+  captus_contig_gr <- GenomicRanges::GRanges(
+    seqnames = c("ctg_01", "ctg_01", "ctg_02", "ctg_03", "ctg_04"),
+    ranges   = IRanges::IRanges(start = c(100, 450, 200, 300, 500), end = c(320, 700, 620, 750, 900)),
+    strand   = c("+", "+", "-", "+", "+"),
+    type     = rep("protein_match:NUC", 5),
+    Name     = c("OG0001461__00", "OG0001461__00", "OG0001461__01", "OG0001461__02", "OG0004244__00"),
+    Target   = c(
+      "g1001.t1-OG0001461 1 120",
+      "g1001.t1-OG0001461 121 250",
+      "g1002.t1-OG0001461 1 240",
+      "g1003.t1-OG0001461 1 180",
+      "g1004.t1-OG0004244 1 200"
+    )
+  )
+
+  cruces_ctg <- extract_target_loci_from_gff(captus_contig_gr)
+  expect_equal(nrow(cruces_ctg), 4L)
+  expect_setequal(cruces_ctg$ID_Captus, c("OG0001461__00", "OG0001461__01", "OG0001461__02", "OG0004244__00"))
+  expect_equal(cruces_ctg$Locus_Ref_Limpio[cruces_ctg$ID_Captus == "OG0001461__00"], "g1001.t1")
+  expect_equal(cruces_ctg$Locus_Ref_Limpio[cruces_ctg$ID_Captus == "OG0001461__01"], "g1002.t1")
+  expect_equal(cruces_ctg$Num_Gen[cruces_ctg$ID_Captus == "OG0001461__00"], 1001)
+
+  dict_contig <- data.frame(
+    Locus_Benoit = c("g1001.t1", "g1002.t1", "g1003.t1"),
+    OG_Benoit    = c("N0.HOG0000101", "N0.HOG0000102", "N0.HOG9999999"),
+    stringsAsFactors = FALSE
+  )
+  # Puente 1:N con empate exacto n_probes = 1 entre dos subclados hermanos de OG0001461
+  puente_1n <- data.frame(
+    OG_ID           = c("OG0001461", "OG0001461", "OG0004244", "OG0004244"),
+    HOG_ID          = c("N0.HOG0000101", "N0.HOG0000102", "N0.HOG0000201", "N0.HOG0000202"),
+    n_probes        = c(1L, 1L, 2L, 1L),
+    n_hogs_por_og   = c(2L, 2L, 2L, 2L),
+    relacion_og_hog = rep("1:N_subclados", 4),
+    stringsAsFactors = FALSE
+  )
+  attr(dict_contig, "puente_og_hog") <- puente_1n
+  attr(dict_contig, "genome_scale")  <- "contig"
+
+  clasif_ctg <- classify_spatial_hits(
+    df_cruces = cruces_ctg,
+    dict_ref = dict_contig,
+    locus_col = "Locus_Ref_Limpio",
+    dict_locus_col = "Locus_Benoit",
+    dict_og_col = "OG_Benoit"
+  )
+
+  # Ambos subclados hermanos (HOG0000101 y HOG0000102) se validan sin desempate arbitrario
+  expect_equal(clasif_ctg$Validacion_Espacial[clasif_ctg$ID_Captus == "OG0001461__00"], "Homologo_Valido")
+  expect_equal(clasif_ctg$Validacion_Espacial[clasif_ctg$ID_Captus == "OG0001461__01"], "Homologo_Valido")
+  expect_equal(clasif_ctg$Doble_Control_Biologico[clasif_ctg$ID_Captus == "OG0001461__00"], "1_Validado_Exacto")
+  expect_equal(clasif_ctg$Doble_Control_Biologico[clasif_ctg$ID_Captus == "OG0001461__01"], "1_Validado_Exacto")
+
+  # HOG extranjero y locus no anotado quedan como Hit_Espurio
+  expect_equal(clasif_ctg$Validacion_Espacial[clasif_ctg$ID_Captus == "OG0001461__02"], "Hit_Espurio")
+  expect_equal(clasif_ctg$Doble_Control_Biologico[clasif_ctg$ID_Captus == "OG0001461__02"], "3_Hit_Cruzado_OG_Vecino")
+  expect_equal(clasif_ctg$Validacion_Espacial[clasif_ctg$ID_Captus == "OG0004244__00"], "Hit_Espurio")
+  expect_equal(clasif_ctg$Doble_Control_Biologico[clasif_ctg$ID_Captus == "OG0004244__00"], "4_Expansion_No_Anotada_o_Ruido")
 })
 
 test_that("extract_cnv_matrix resuelve exactamente los casos borde de conteo de copias", {
@@ -68,18 +134,14 @@ test_that("extract_cnv_matrix resuelve exactamente los casos borde de conteo de 
     Sample             = c("S1", "S1"),
     Locus_Ortogrupo    = c("OG1", "OG2"),
     pct_recovered      = c(85.0, 90.0),
-    Veredicto_Consenso = c("Ruido_Descartado", "Ruido_Descartado"),
+    Veredicto_Consenso = c("Hit_Espurio", "Hit_Espurio"),
     stringsAsFactors   = FALSE
   )
   res_empty <- extract_cnv_matrix(df_empty, cov_threshold = 50.0)
   expect_equal(nrow(res_empty$cnv_matrix), 0L)
   expect_equal(nrow(res_empty$functional_genes), 0L)
 
-  # Casos B, C y D combinados:
-  # - OG_LowPrimary en S1: única secuencia válida con 28% (< 50%) -> debe contarse como 1 Copia_Principal
-  # - OG_Boundary en S1: principal 92%, homólogo 50.0% (exacto en el borde -> Homologo_Confirmado),
-  #                      fragmento 49.99% (< 50% -> No_Contado) -> conteo exacto = 2 copias
-  # - OG_Boundary en S2: ausente -> debe rellenarse con 0 copias en cnv_matrix
+  # Casos B, C y D combinados
   df_edges <- data.frame(
     Sample             = c("S1", "S1", "S1", "S1", "S2"),
     Locus_Ortogrupo    = c("OG_LowPrimary", "OG_Boundary", "OG_Boundary", "OG_Boundary", "OG_LowPrimary"),
@@ -109,13 +171,13 @@ test_that("extract_cnv_matrix resuelve exactamente los casos borde de conteo de 
   )
 })
 
-test_that("métricas de concordancia CNV por ortogrupo y curva 30%-80% cumplen invariantes matemáticos", {
+test_that("concordancia CNV por ortogrupo y curva 30%-95% con contraste Sin_Filtro_ML cumplen invariantes", {
   df_sim <- data.frame(
     Sample              = c("S1", "S1", "S1", "S1", "S1"),
     Locus_Ortogrupo     = c("OG1", "OG2", "OG2", "OG3", "OG4"),
-    pct_recovered       = c(94.0, 91.0, 62.0, 35.0, 88.0),
-    Veredicto_Consenso  = c("Homologo_Valido", "Homologo_Valido", "Homologo_Valido", "Ruido_Descartado", "Homologo_Valido"),
-    Validacion_Espacial = c("TRUE_POSITIVE", "TRUE_POSITIVE", "TRUE_POSITIVE", "FALSE_POSITIVE", "TRUE_POSITIVE"),
+    pct_recovered       = c(94.0, 91.0, 82.0, 35.0, 88.0),
+    Veredicto_Consenso  = c("Homologo_Valido", "Homologo_Valido", "Homologo_Valido", "Hit_Espurio", "Homologo_Valido"),
+    Validacion_Espacial = c("Homologo_Valido", "Homologo_Valido", "Homologo_Valido", "Hit_Espurio", "Homologo_Valido"),
     stringsAsFactors    = FALSE
   )
 
@@ -126,8 +188,19 @@ test_that("métricas de concordancia CNV por ortogrupo y curva 30%-80% cumplen i
   expect_equal(conc$summary$Kappa_Cuadratico, 1.0, tolerance = 1e-12)
   expect_equal(conc$summary$RMSE, 0.0, tolerance = 1e-12)
 
-  sens <- evaluate_cnv_threshold_sensitivity(df_sim, thresholds = seq(30, 80, by = 10))
-  expect_equal(nrow(sens), 6L)
-  # Al aumentar el umbral de cobertura, el conteo total estimado nunca puede crecer
-  expect_true(all(diff(sens$Copias_Totales_Estimadas) <= 0))
+  sens_dual <- evaluate_cnv_threshold_sensitivity(
+    df_sim,
+    thresholds = seq(30, 95, by = 5),
+    include_unfiltered = TRUE
+  )
+  expect_equal(nrow(sens_dual), 28L)
+  expect_setequal(unique(sens_dual$Regimen), c("Consenso_7_Modelos", "Sin_Filtro_ML"))
+
+  sens_cons <- sens_dual[sens_dual$Regimen == "Consenso_7_Modelos", , drop = FALSE]
+  expect_true(all(diff(sens_cons$Copias_Totales_Estimadas) <= 0))
+  # A 85% (> 82%), la copia secundaria de OG2 cae a No_Contado, demostrando sensibilidad en el codo >80%
+  expect_lt(
+    sens_cons$Copias_Totales_Estimadas[sens_cons$Umbral_Cobertura == 85],
+    sens_cons$Copias_Totales_Estimadas[sens_cons$Umbral_Cobertura == 80]
+  )
 })
