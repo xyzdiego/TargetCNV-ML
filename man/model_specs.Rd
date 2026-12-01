@@ -2,19 +2,22 @@
 \alias{model_specs}
 \alias{get_safe_xgb_method}
 \alias{get_model_specs}
+\alias{create_grouped_cv_folds}
 \alias{build_deterministic_cv_control}
 \alias{normalize_model_names}
-\title{Supervised classifier specifications and deterministic CV controls}
+\title{Classifier specifications, grouped CV folds, and deterministic seeds}
 \description{
-Defines the 18 supervised classification engines evaluated in TargetCNV-ML,
-builds the custom \code{caret} adapter compatible with \code{xgboost >= 3.0},
-normalizes legacy model identifiers, and generates explicit per-resample seeds
-for deterministic cross-validation independent of worker count.
+Defines the 18 supervised classification engines (with data-independent grids
+to avoid pre-fold leakage), builds the \code{xgboost >= 3.0} adapter for
+\code{caret}, constructs orthogroup-grouped stratified CV partitions, and
+attaches explicit per-resample seeds without mutating global RNG state.
 }
 \usage{
 get_safe_xgb_method()
 
 get_model_specs(n_obs = 184, extended = TRUE)
+
+create_grouped_cv_folds(groups, y, k = 5L, seed = 1234L)
 
 build_deterministic_cv_control(
   base_ctrl,
@@ -24,27 +27,28 @@ build_deterministic_cv_control(
   tuneGrid = NULL,
   tuneLength = 3L,
   preProcess = NULL,
-  seed = 1234L
+  seed = 1234L,
+  groups = NULL
 )
 
 normalize_model_names(mod_list)
 }
 \arguments{
-\item{n_obs}{Integer number of training observations used to bound tree and neighborhood grids.}
-\item{extended}{Logical; if \code{TRUE} returns all 18 classifiers, otherwise the 5-model fast subset.}
+\item{n_obs}{Integer number of training observations.}
+\item{extended}{Logical; \code{TRUE} for all 18 classifiers, \code{FALSE} for the 5-model subset.}
+\item{groups}{Vector of group identifiers (e.g., \code{OG_ID}) kept intact within each CV fold.}
+\item{y}{Binary factor response (\code{c("Homologo_Valido", "Hit_Espurio")}).}
+\item{k}{Integer number of cross-validation folds.}
+\item{seed}{Integer master seed encapsulated via \code{withr::with_seed()}.}
 \item{base_ctrl}{Base \code{caret::trainControl} object.}
 \item{x}{Data frame of numeric training predictors.}
-\item{y}{Two-level factor response (\code{c("TP", "FP")}).}
 \item{method}{Character model name or custom \code{caret} method list.}
 \item{tuneGrid}{Optional tuning grid data frame.}
-\item{tuneLength}{Integer tuning grid resolution when \code{tuneGrid} is \code{NULL}.}
-\item{preProcess}{Optional preprocessing vector passed to \code{caret}.}
-\item{seed}{Integer master seed used to generate fold indices and per-resample \code{seeds}.}
-\item{mod_list}{Named list or character vector of model names to normalize.}
+\item{tuneLength}{Integer grid resolution when \code{tuneGrid} is \code{NULL}.}
+\item{preProcess}{Optional preprocessing specification.}
+\item{mod_list}{Named list or character vector of model names.}
 }
 \value{
-\code{get_safe_xgb_method()} returns a custom \code{caret} model list;
-\code{get_model_specs()} returns a named list of classifier specifications;
-\code{build_deterministic_cv_control()} returns a list with \code{trControl} and \code{tuneGrid};
-\code{normalize_model_names()} returns the input object with canonical model names.
+Model lists, grouped CV fold indices (\code{index}, \code{indexOut}, \code{fold_id}),
+or deterministic \code{trControl}/\code{tuneGrid} bundles.
 }

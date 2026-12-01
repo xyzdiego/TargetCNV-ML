@@ -1,24 +1,31 @@
-# Métricas de clasificación binaria, Youden, colinealidad de Spearman, consenso y concordancia CNV
+# Métricas de clasificación binaria (TP/FP/FN/TN en matrices de confusión), Youden OOF,
+# colinealidad de Spearman, consenso, concordancia CNV y transferencia filogenética.
 
-# Calcula las 16 métricas estándar de clasificación fijando levels = c("FP", "TP") en pROC.
+.is_positive_class <- function(x, positive_class = "Homologo_Valido") {
+  as.character(x) %in% c("Homologo_Valido", "Ortologo_Valido", "TRUE_POSITIVE", "TP", positive_class)
+}
+
+# Calcula las 16 métricas estándar de clasificación. Las clases biológicas son
+# 'Homologo_Valido' (positiva) y 'Hit_Espurio' (negativa); TP/FP/FN/TN corresponden
+# estrictamente a las cuatro celdas de la matriz de confusión.
 compute_classification_metrics <- function(pred,
                                            obs,
-                                           positive_class = "TRUE_POSITIVE",
+                                           positive_class = "Homologo_Valido",
                                            model_name = "Modelo",
                                            score = NULL) {
   pred_clean <- factor(
-    dplyr::if_else(as.character(pred) %in% c("TP", "TRUE_POSITIVE", positive_class), "TP", "FP"),
-    levels = c("TP", "FP")
+    dplyr::if_else(.is_positive_class(pred, positive_class), "Homologo_Valido", "Hit_Espurio"),
+    levels = c("Homologo_Valido", "Hit_Espurio")
   )
   obs_clean <- factor(
-    dplyr::if_else(as.character(obs) %in% c("TP", "TRUE_POSITIVE", positive_class), "TP", "FP"),
-    levels = c("TP", "FP")
+    dplyr::if_else(.is_positive_class(obs, positive_class), "Homologo_Valido", "Hit_Espurio"),
+    levels = c("Homologo_Valido", "Hit_Espurio")
   )
 
-  tp <- sum(pred_clean == "TP" & obs_clean == "TP", na.rm = TRUE)
-  fp <- sum(pred_clean == "TP" & obs_clean == "FP", na.rm = TRUE)
-  fn <- sum(pred_clean == "FP" & obs_clean == "TP", na.rm = TRUE)
-  tn <- sum(pred_clean == "FP" & obs_clean == "FP", na.rm = TRUE)
+  tp <- sum(pred_clean == "Homologo_Valido" & obs_clean == "Homologo_Valido", na.rm = TRUE)
+  fp <- sum(pred_clean == "Homologo_Valido" & obs_clean == "Hit_Espurio", na.rm = TRUE)
+  fn <- sum(pred_clean == "Hit_Espurio"     & obs_clean == "Homologo_Valido", na.rm = TRUE)
+  tn <- sum(pred_clean == "Hit_Espurio"     & obs_clean == "Hit_Espurio", na.rm = TRUE)
 
   total <- tp + fp + fn + tn
   acc     <- if (total > 0) (tp + tn) / total else NA_real_
@@ -41,12 +48,12 @@ compute_classification_metrics <- function(pred,
   auc_val <- NA_real_
   if (!is.null(score) && length(score) == length(obs_clean)) {
     tryCatch({
-      obs_roc <- factor(as.character(obs_clean), levels = c("FP", "TP"))
+      obs_roc <- factor(as.character(obs_clean), levels = c("Hit_Espurio", "Homologo_Valido"))
       roc_obj <- suppressMessages(
         pROC::roc(
           response = obs_roc,
           predictor = as.numeric(score),
-          levels = c("FP", "TP"),
+          levels = c("Hit_Espurio", "Homologo_Valido"),
           direction = "<",
           quiet = TRUE
         )
@@ -76,19 +83,18 @@ compute_classification_metrics <- function(pred,
   )
 }
 
-# Punto de corte óptimo de Youden (J = Sensibilidad + Especificidad - 1) para una métrica continua.
-calculate_youden_threshold <- function(response, predictor, positive_class = "TRUE_POSITIVE") {
+calculate_youden_threshold <- function(response, predictor, positive_class = "Homologo_Valido") {
   stopifnot(length(response) == length(predictor))
   val_idx <- !is.na(response) & !is.na(predictor)
   resp_raw <- response[val_idx]
   resp <- factor(
-    dplyr::if_else(as.character(resp_raw) %in% c("TP", "TRUE_POSITIVE", positive_class), "TP", "FP"),
-    levels = c("FP", "TP")
+    dplyr::if_else(.is_positive_class(resp_raw, positive_class), "Homologo_Valido", "Hit_Espurio"),
+    levels = c("Hit_Espurio", "Homologo_Valido")
   )
   pred <- as.numeric(predictor[val_idx])
 
   roc_obj <- suppressMessages(
-    pROC::roc(response = resp, predictor = pred, levels = c("FP", "TP"), direction = "<", quiet = TRUE)
+    pROC::roc(response = resp, predictor = pred, levels = c("Hit_Espurio", "Homologo_Valido"), direction = "<", quiet = TRUE)
   )
   best_coords <- pROC::coords(
     roc_obj, "best",
@@ -105,8 +111,7 @@ calculate_youden_threshold <- function(response, predictor, positive_class = "TR
   )
 }
 
-# Evalúa varias métricas continuas con el corte de Youden y devuelve votos binarios y benchmark.
-evaluate_youden_predictors <- function(df, response_col, metric_cols, positive_class = "TRUE_POSITIVE") {
+evaluate_youden_predictors <- function(df, response_col, metric_cols, positive_class = "Homologo_Valido") {
   stopifnot(is.data.frame(df))
   stopifnot(response_col %in% colnames(df))
   stopifnot(all(metric_cols %in% colnames(df)))
@@ -121,7 +126,7 @@ evaluate_youden_predictors <- function(df, response_col, metric_cols, positive_c
     thresh_list[[m]] <- y_res$threshold
     roc_list[[m]] <- y_res$roc_object
 
-    vote_m <- dplyr::if_else(df[[m]] >= y_res$threshold, "TP", "FP")
+    vote_m <- dplyr::if_else(df[[m]] >= y_res$threshold, "Homologo_Valido", "Hit_Espurio")
     votes_df[[m]] <- vote_m
 
     bench_list[[m]] <- compute_classification_metrics(
@@ -141,22 +146,26 @@ evaluate_youden_predictors <- function(df, response_col, metric_cols, positive_c
   )
 }
 
-# Búsqueda en grilla de pesos enteros (0:3) para el ensamble heurístico de votos de Youden.
 optimize_weighted_heuristic <- function(df_votes,
                                         response,
                                         metric_cols = colnames(df_votes),
                                         weight_range = 0:3,
-                                        positive_class = "TRUE_POSITIVE") {
+                                        positive_class = "Homologo_Valido") {
   grid <- expand.grid(rep(list(weight_range), length(metric_cols)))
   colnames(grid) <- metric_cols
-  grid <- grid[rowSums(grid) > 0, ]
+  grid <- grid[rowSums(grid) > 0, , drop = FALSE]
 
   resp_fac <- factor(
-    dplyr::if_else(as.character(response) %in% c("TP", "TRUE_POSITIVE", positive_class), "TP", "FP"),
-    levels = c("FP", "TP")
+    dplyr::if_else(.is_positive_class(response, positive_class), "Homologo_Valido", "Hit_Espurio"),
+    levels = c("Hit_Espurio", "Homologo_Valido")
   )
 
-  vote_mat <- as.matrix(df_votes[, metric_cols, drop = FALSE] == "TP")
+  vote_mat <- matrix(
+    vapply(metric_cols, function(m) as.numeric(.is_positive_class(df_votes[[m]], positive_class)), numeric(nrow(df_votes))),
+    nrow = nrow(df_votes),
+    ncol = length(metric_cols)
+  )
+
   best_auc <- -1
   best_weights <- NULL
   best_scores <- NULL
@@ -165,7 +174,7 @@ optimize_weighted_heuristic <- function(df_votes,
     w <- as.numeric(grid[i, ])
     scores <- as.vector(vote_mat %*% w)
     roc_i <- suppressMessages(
-      pROC::roc(response = resp_fac, predictor = scores, levels = c("FP", "TP"), direction = "<", quiet = TRUE)
+      pROC::roc(response = resp_fac, predictor = scores, levels = c("Hit_Espurio", "Homologo_Valido"), direction = "<", quiet = TRUE)
     )
     auc_i <- as.numeric(roc_i$auc)
 
@@ -178,7 +187,7 @@ optimize_weighted_heuristic <- function(df_votes,
 
   names(best_weights) <- metric_cols
   final_y <- calculate_youden_threshold(response, best_scores, positive_class = positive_class)
-  final_pred <- dplyr::if_else(best_scores >= final_y$threshold, "TP", "FP")
+  final_pred <- dplyr::if_else(best_scores >= final_y$threshold, "Homologo_Valido", "Hit_Espurio")
 
   bench_row <- compute_classification_metrics(
     pred = final_pred,
@@ -211,28 +220,129 @@ predict_weighted_heuristic <- function(df_predictors, thresholds, weights, globa
   }
 
   scores <- as.vector(vote_mat %*% weights)
-  preds  <- dplyr::if_else(scores >= global_threshold, "TP", "FP")
-  factor(preds, levels = c("TP", "FP"))
+  preds  <- dplyr::if_else(scores >= global_threshold, "Homologo_Valido", "Hit_Espurio")
+  factor(preds, levels = c("Homologo_Valido", "Hit_Espurio"))
 }
 
-# Probabilidades P(TP) de caretStack alineando el nivel que caretEnsemble pasa al meta-modelo GLM
-# (makePredObsMatrix alimenta el segundo nivel del factor, usualmente "FP").
+# Evalúa Youden univariado y Weighted_Heuristic estrictamente fuera de muestra (OOF)
+# sobre las mismas particiones agrupadas de validación cruzada que los modelos ML.
+evaluate_youden_and_heuristic_oof <- function(df,
+                                              response_col,
+                                              metric_cols,
+                                              index,
+                                              indexOut,
+                                              positive_class = "Homologo_Valido",
+                                              weight_range = 0:3) {
+  stopifnot(is.data.frame(df), length(index) == length(indexOut))
+  n_rows <- nrow(df)
+  obs_fac <- factor(
+    dplyr::if_else(.is_positive_class(df[[response_col]], positive_class), "Homologo_Valido", "Hit_Espurio"),
+    levels = c("Homologo_Valido", "Hit_Espurio")
+  )
+
+  oof_preds_y <- stats::setNames(
+    lapply(metric_cols, function(m) rep(NA_character_, n_rows)),
+    metric_cols
+  )
+  oof_pred_h  <- rep(NA_character_, n_rows)
+  oof_score_h <- rep(NA_real_, n_rows)
+  fold_thrs   <- list()
+
+  for (f in seq_along(index)) {
+    tr_idx <- index[[f]]
+    va_idx <- indexOut[[f]]
+    df_tr  <- df[tr_idx, , drop = FALSE]
+    df_va  <- df[va_idx, , drop = FALSE]
+
+    y_f <- evaluate_youden_predictors(df_tr, response_col = response_col, metric_cols = metric_cols, positive_class = positive_class)
+    h_f <- optimize_weighted_heuristic(y_f$binary_votes, df_tr[[response_col]], metric_cols = metric_cols, weight_range = weight_range, positive_class = positive_class)
+    fold_thrs[[f]] <- y_f$thresholds
+
+    for (m in metric_cols) {
+      oof_preds_y[[m]][va_idx] <- ifelse(df_va[[m]] >= y_f$thresholds[[m]], "Homologo_Valido", "Hit_Espurio")
+    }
+
+    m_names <- names(h_f$weights)
+    v_mat <- matrix(0, nrow = nrow(df_va), ncol = length(m_names))
+    for (j in seq_along(m_names)) {
+      v_mat[, j] <- as.numeric(df_va[[m_names[j]]] >= y_f$thresholds[[m_names[j]]])
+    }
+    sc_va <- as.vector(v_mat %*% h_f$weights)
+    oof_score_h[va_idx] <- sc_va
+    oof_pred_h[va_idx]  <- ifelse(sc_va >= h_f$global_threshold, "Homologo_Valido", "Hit_Espurio")
+  }
+
+  y_rows <- list()
+  cm_y   <- list()
+  for (m in metric_cols) {
+    pr_m <- factor(oof_preds_y[[m]], levels = c("Homologo_Valido", "Hit_Espurio"))
+    y_rows[[m]] <- compute_classification_metrics(
+      pred = pr_m,
+      obs = obs_fac,
+      positive_class = "Homologo_Valido",
+      model_name = paste0("Youden_", m),
+      score = df[[m]]
+    )
+    cm_y[[m]] <- table(Prediccion = pr_m, Referencia = obs_fac)
+  }
+
+  pr_h <- factor(oof_pred_h, levels = c("Homologo_Valido", "Hit_Espurio"))
+  h_row <- compute_classification_metrics(
+    pred = pr_h,
+    obs = obs_fac,
+    positive_class = "Homologo_Valido",
+    model_name = "Weighted_Heuristic",
+    score = oof_score_h
+  )
+  cm_h <- table(Prediccion = pr_h, Referencia = obs_fac)
+
+  oof_votes_df <- as.data.frame(oof_preds_y, stringsAsFactors = FALSE)
+  colnames(oof_votes_df) <- paste0("Youden_", metric_cols)
+  oof_votes_df$Weighted_Heuristic <- oof_pred_h
+
+  list(
+    youden_benchmark = dplyr::bind_rows(y_rows),
+    heuristic_benchmark = h_row,
+    cm_youden = cm_y,
+    cm_heuristic = cm_h,
+    oof_votes = oof_votes_df,
+    oof_heuristic_scores = oof_score_h,
+    fold_thresholds = do.call(rbind, fold_thrs)
+  )
+}
+
+# Probabilidades calibradas de la clase positiva ('Homologo_Valido' o 'TP' heredado)
+# alineando el nivel que caretEnsemble::makePredObsMatrix() entrega al meta-modelo GLM.
 predict_stacking_probs <- function(ens_stack, newdata) {
   stopifnot(inherits(ens_stack, "caretStack"))
-  base_mods <- ens_stack$models
+  base_mods  <- ens_stack$models
   pred_names <- names(base_mods)
-  x_df <- as.data.frame(newdata)
+  x_df       <- as.data.frame(newdata)
+
+  ens_levs <- ens_stack$ens_model$levels
+  if (is.null(ens_levs) || length(ens_levs) < 2L) {
+    ens_levs <- c("Homologo_Valido", "Hit_Espurio")
+  }
+  pos_level <- ens_levs[1]
+  neg_level <- ens_levs[2]
 
   td <- ens_stack$ens_model$trainingData
-  input_level <- "FP"
-  if (!is.null(td) && ".outcome" %in% colnames(td) && all(pred_names %in% colnames(td))) {
-    m1 <- pred_names[1]
-    mean_tp <- mean(td[[m1]][td$.outcome == "TP"], na.rm = TRUE)
-    mean_fp <- mean(td[[m1]][td$.outcome == "FP"], na.rm = TRUE)
-    if (!is.na(mean_tp) && !is.na(mean_fp)) {
-      input_level <- if (mean_tp < mean_fp) "FP" else "TP"
+  td_preds <- if (!is.null(td)) setdiff(colnames(td), ".outcome") else character(0)
+  col_keys <- if (length(td_preds) == length(pred_names) && all(make.names(pred_names) %in% td_preds)) {
+    make.names(pred_names)
+  } else {
+    pred_names
+  }
+
+  input_level <- neg_level
+  if (!is.null(td) && ".outcome" %in% colnames(td) && all(col_keys %in% colnames(td))) {
+    m1 <- col_keys[1]
+    mean_pos <- mean(td[[m1]][td$.outcome == pos_level], na.rm = TRUE)
+    mean_neg <- mean(td[[m1]][td$.outcome == neg_level], na.rm = TRUE)
+    if (!is.na(mean_pos) && !is.na(mean_neg)) {
+      input_level <- if (mean_pos < mean_neg) neg_level else pos_level
     }
-  } else if (length(base_mods) > 0 && length(base_mods[[1]]$levels) >= 2) {
+  } else if (length(base_mods) > 0 && length(base_mods[[1]]$levels) >= 2L) {
     input_level <- base_mods[[1]]$levels[2]
   }
 
@@ -242,33 +352,36 @@ predict_stacking_probs <- function(ens_stack, newdata) {
     as.numeric(pr[[col_use]])
   })
   df_prob_base <- as.data.frame(prob_base, stringsAsFactors = FALSE)
-  colnames(df_prob_base) <- pred_names
+  colnames(df_prob_base) <- col_keys
 
   meta_probs <- stats::predict(ens_stack$ens_model, newdata = df_prob_base, type = "prob")
-  as.numeric(meta_probs[["TP"]])
+  col_pos <- if (pos_level %in% colnames(meta_probs)) pos_level else colnames(meta_probs)[1]
+  as.numeric(meta_probs[[col_pos]])
 }
 
-# Votación de consenso por mayoría (por defecto >= 4 votos TP sobre 7 modelos).
 consolidar_consenso <- function(df_predictions, model_cols, min_votes = 4) {
   stopifnot(is.data.frame(df_predictions))
   stopifnot(all(model_cols %in% colnames(df_predictions)))
 
   n_models <- length(model_cols)
-  votos_matrix <- as.matrix(df_predictions[, model_cols, drop = FALSE]) == "TP"
-  votos_totales <- rowSums(votos_matrix, na.rm = TRUE)
+  votos_mat <- matrix(
+    vapply(model_cols, function(col) as.numeric(.is_positive_class(df_predictions[[col]])), numeric(nrow(df_predictions))),
+    nrow = nrow(df_predictions),
+    ncol = n_models
+  )
+  votos_totales <- rowSums(votos_mat, na.rm = TRUE)
 
-  df_predictions$Votos_TP <- as.integer(votos_totales)
+  df_predictions$Votos_Homologo <- as.integer(votos_totales)
   df_predictions$Proporcion_Acuerdo <- round(votos_totales / max(1L, n_models), 3)
   df_predictions$Veredicto_Consenso <- dplyr::if_else(
     votos_totales >= min_votes,
     "Homologo_Valido",
-    "Ruido_Descartado"
+    "Hit_Espurio"
   )
 
   df_predictions
 }
 
-# Matriz de correlaciones de Spearman y p-valores por pares entre métricas continuas de CAPTUS.
 compute_spearman_collinearity <- function(df,
                                           metric_cols = c("pct_recovered", "pct_identity", "score", "wscore")) {
   stopifnot(is.data.frame(df))
@@ -367,7 +480,6 @@ compute_quadratic_weighted_kappa <- function(pred_copies, real_copies) {
   1.0 - (num / den)
 }
 
-# Conteo de copias reales (CNV_Real) por muestra y ortogrupo tras deduplicación intra-locus.
 extract_reference_cnv <- function(df,
                                   sample_col = "Sample",
                                   locus_col = "Locus_Ortogrupo",
@@ -389,7 +501,7 @@ extract_reference_cnv <- function(df,
   } else if ("OG_Limpio" %in% colnames(df)) {
     "OG_Limpio"
   } else {
-    stop("[ERROR] No se encontró columna de ortogrupo/locus en extract_reference_cnv().", call. = FALSE)
+    stop("[ERROR] No se encontr\u00f3 columna de ortogrupo/locus en extract_reference_cnv().", call. = FALSE)
   }
 
   df_work <- df
@@ -403,12 +515,11 @@ extract_reference_cnv <- function(df,
     dplyr::filter(!is.na(.Locus_Tmp) & nzchar(.Locus_Tmp)) %>%
     dplyr::group_by(Sample = .Sample_Tmp, Locus_Ortogrupo = .Locus_Tmp) %>%
     dplyr::summarise(
-      CNV_Real = as.integer(sum(.data[[class_col]] %in% c("TRUE_POSITIVE", "TP"), na.rm = TRUE)),
+      CNV_Real = as.integer(sum(.is_positive_class(.data[[class_col]]), na.rm = TRUE)),
       .groups = "drop"
     )
 }
 
-# Compara CNV estimado vs. CNV real a nivel de ortogrupo (Spearman rho, Kappa cuadrático, RMSE y exacta).
 evaluate_cnv_concordance <- function(df_consenso,
                                      cov_threshold = 50.0,
                                      sample_col = "Sample",
@@ -514,13 +625,17 @@ evaluate_cnv_concordance <- function(df_consenso,
   list(summary = summary_df, pairs = pairs_df)
 }
 
-# Barrido del umbral --cov_threshold (30% a 80%) para calibrar el conteo de copias adicionales.
+# Barrido del umbral --cov_threshold (30% a 95% por defecto) para calibrar tanto la zona
+# de fragmentación (30%-80%) como el codo superior (>80%) donde el filtro comienza a
+# descartar copias secundarias válidas. Con include_unfiltered = TRUE añade el contraste
+# directo frente a secuencias sin filtro ML.
 evaluate_cnv_threshold_sensitivity <- function(df_consenso,
-                                               thresholds = seq(30, 80, by = 5),
+                                               thresholds = seq(30, 95, by = 5),
                                                sample_col = "Sample",
                                                locus_col = "Locus_Ortogrupo",
                                                verdict_col = "Veredicto_Consenso",
-                                               true_cnv_df = NULL) {
+                                               true_cnv_df = NULL,
+                                               include_unfiltered = FALSE) {
   stopifnot(is.data.frame(df_consenso))
   df_work <- df_consenso
   if (!sample_col %in% colnames(df_work)) {
@@ -533,62 +648,75 @@ evaluate_cnv_threshold_sensitivity <- function(df_consenso,
   has_gt <- !is.null(true_cnv_df) || ("Validacion_Espacial" %in% colnames(df_work) &&
     length(unique(stats::na.omit(df_work$Validacion_Espacial))) >= 1L)
 
-  rows <- lapply(thresholds, function(thr) {
-    cnv_r <- extract_cnv_matrix(
-      df = df_work,
-      sample_col = sample_col,
-      locus_col = locus_col,
-      cov_threshold = thr,
-      verdict_col = verdict_col
-    )
-    ann <- cnv_r$cnv_annotated
-    n_prin <- sum(ann$Clasificacion_Copia == "Copia_Principal", na.rm = TRUE)
-    n_hom  <- sum(ann$Clasificacion_Copia == "Homologo_Confirmado", na.rm = TRUE)
-    n_noc  <- sum(ann$Clasificacion_Copia == "No_Contado", na.rm = TRUE)
-
-    n_multicopy <- if (nrow(cnv_r$functional_genes) > 0) {
-      cnv_r$functional_genes %>%
-        dplyr::count(.data[[sample_col]], .data[[locus_col]], name = "k") %>%
-        dplyr::filter(k >= 2L) %>%
-        nrow()
-    } else {
-      0L
-    }
-
-    base_row <- data.frame(
-      Umbral_Cobertura = as.numeric(thr),
-      Copias_Totales_Estimadas = as.integer(n_prin + n_hom),
-      Copias_Principales = as.integer(n_prin),
-      Homologos_Confirmados = as.integer(n_hom),
-      Fragmentos_No_Contados = as.integer(n_noc),
-      Pares_Multicopia = as.integer(n_multicopy),
-      stringsAsFactors = FALSE
-    )
-
-    if (has_gt) {
-      conc <- evaluate_cnv_concordance(
-        df_consenso = df_work,
-        cov_threshold = thr,
+  eval_regime <- function(v_col, regime_label) {
+    rows <- lapply(thresholds, function(thr) {
+      cnv_r <- extract_cnv_matrix(
+        df = df_work,
         sample_col = sample_col,
         locus_col = locus_col,
-        verdict_col = verdict_col,
-        true_cnv_df = true_cnv_df
-      )$summary
-      if (nrow(conc) > 0L) {
-        base_row <- cbind(
-          base_row,
-          conc[, c("N_Ortogrupos", "Copias_Reales", "Concordancia_Exacta",
-                   "Spearman_Rho", "Spearman_P_Valor", "Kappa_Cuadratico", "RMSE", "MAE", "Sesgo_Medio"), drop = FALSE]
-        )
-      }
-    }
-    base_row
-  })
+        cov_threshold = thr,
+        verdict_col = v_col
+      )
+      ann <- cnv_r$cnv_annotated
+      n_prin <- sum(ann$Clasificacion_Copia == "Copia_Principal", na.rm = TRUE)
+      n_hom  <- sum(ann$Clasificacion_Copia == "Homologo_Confirmado", na.rm = TRUE)
+      n_noc  <- sum(ann$Clasificacion_Copia == "No_Contado", na.rm = TRUE)
 
-  dplyr::bind_rows(rows)
+      sec_cov <- as.numeric(ann$pct_recovered[ann$Clasificacion_Copia != "Copia_Principal"])
+      min_sec <- if (length(sec_cov) > 0L) min(sec_cov, na.rm = TRUE) else NA_real_
+
+      n_multicopy <- if (nrow(cnv_r$functional_genes) > 0) {
+        cnv_r$functional_genes %>%
+          dplyr::count(.data[[sample_col]], .data[[locus_col]], name = "k") %>%
+          dplyr::filter(k >= 2L) %>%
+          nrow()
+      } else {
+        0L
+      }
+
+      base_row <- data.frame(
+        Regimen = regime_label,
+        Umbral_Cobertura = as.numeric(thr),
+        Copias_Totales_Estimadas = as.integer(n_prin + n_hom),
+        Copias_Principales = as.integer(n_prin),
+        Homologos_Confirmados = as.integer(n_hom),
+        Fragmentos_No_Contados = as.integer(n_noc),
+        Pares_Multicopia = as.integer(n_multicopy),
+        Min_Cob_Secundaria = min_sec,
+        stringsAsFactors = FALSE
+      )
+
+      if (has_gt) {
+        conc <- evaluate_cnv_concordance(
+          df_consenso = df_work,
+          cov_threshold = thr,
+          sample_col = sample_col,
+          locus_col = locus_col,
+          verdict_col = v_col,
+          true_cnv_df = true_cnv_df
+        )$summary
+        if (nrow(conc) > 0L) {
+          base_row <- cbind(
+            base_row,
+            conc[, c("N_Ortogrupos", "Copias_Reales", "Concordancia_Exacta",
+                     "Spearman_Rho", "Spearman_P_Valor", "Kappa_Cuadratico", "RMSE", "MAE", "Sesgo_Medio"), drop = FALSE]
+          )
+        }
+      }
+      base_row
+    })
+    dplyr::bind_rows(rows)
+  }
+
+  out <- eval_regime(verdict_col, "Consenso_7_Modelos")
+  if (isTRUE(include_unfiltered) && !is.null(verdict_col) && nzchar(verdict_col) && verdict_col %in% colnames(df_work)) {
+    out <- dplyr::bind_rows(out, eval_regime("", "Sin_Filtro_ML"))
+  } else {
+    out$Regimen <- NULL
+  }
+  out
 }
 
-# Evalúa sin reentrenamiento los modelos de la especie donante sobre una especie receptora.
 evaluate_species_transferability <- function(df_sp,
                                              models_list,
                                              youden_thresholds = NULL,
@@ -614,8 +742,8 @@ evaluate_species_transferability <- function(df_sp,
         as.character(ref_name)
       },
       Clase_Real = factor(
-        dplyr::if_else(Validacion_Espacial %in% c("TRUE_POSITIVE", "TP"), "TP", "FP"),
-        levels = c("TP", "FP")
+        dplyr::if_else(.is_positive_class(Validacion_Espacial), "Homologo_Valido", "Hit_Espurio"),
+        levels = c("Homologo_Valido", "Hit_Espurio")
       ),
       dplyr::across(dplyr::all_of(pred_cols), ~ as.numeric(as.character(.x)))
     ) %>%
@@ -635,9 +763,9 @@ evaluate_species_transferability <- function(df_sp,
       if (y_var %in% colnames(x_new)) {
         m_label <- paste0("Youden_", y_var)
         thr_val <- as.numeric(youden_thresholds[[y_var]])
-        pred_y  <- factor(ifelse(x_new[[y_var]] >= thr_val, "TP", "FP"), levels = c("TP", "FP"))
+        pred_y  <- factor(ifelse(x_new[[y_var]] >= thr_val, "Homologo_Valido", "Hit_Espurio"), levels = c("Homologo_Valido", "Hit_Espurio"))
         rows[[m_label]] <- compute_classification_metrics(
-          pred = pred_y, obs = y_obs, score = x_new[[y_var]], positive_class = "TP", model_name = m_label
+          pred = pred_y, obs = y_obs, score = x_new[[y_var]], positive_class = "Homologo_Valido", model_name = m_label
         )
         cms[[m_label]]    <- table(Prediccion = pred_y, Referencia = y_obs)
         scores[[m_label]] <- as.numeric(x_new[[y_var]])
@@ -660,7 +788,7 @@ evaluate_species_transferability <- function(df_sp,
       global_threshold = heuristic_model$global_threshold
     )
     rows[["Weighted_Heuristic"]] <- compute_classification_metrics(
-      pred = pred_h, obs = y_obs, score = scores_h, positive_class = "TP", model_name = "Weighted_Heuristic"
+      pred = pred_h, obs = y_obs, score = scores_h, positive_class = "Homologo_Valido", model_name = "Weighted_Heuristic"
     )
     cms[["Weighted_Heuristic"]]    <- table(Prediccion = pred_h, Referencia = y_obs)
     scores[["Weighted_Heuristic"]] <- scores_h
@@ -673,9 +801,9 @@ evaluate_species_transferability <- function(df_sp,
       if (inherits(mod_obj, "caretStack")) {
         tryCatch({
           probs_s <- predict_stacking_probs(mod_obj, newdata = x_new)
-          preds_s <- factor(ifelse(probs_s >= 0.5, "TP", "FP"), levels = c("TP", "FP"))
+          preds_s <- factor(ifelse(probs_s >= 0.5, "Homologo_Valido", "Hit_Espurio"), levels = c("Homologo_Valido", "Hit_Espurio"))
           rows[[m_name]] <- compute_classification_metrics(
-            pred = preds_s, obs = y_obs, score = probs_s, positive_class = "TP", model_name = m_name
+            pred = preds_s, obs = y_obs, score = probs_s, positive_class = "Homologo_Valido", model_name = m_name
           )
           cms[[m_name]]    <- table(Prediccion = preds_s, Referencia = y_obs)
           scores[[m_name]] <- probs_s
@@ -684,10 +812,14 @@ evaluate_species_transferability <- function(df_sp,
       } else {
         tryCatch({
           pred_c <- stats::predict(mod_obj, newdata = x_new)
-          pred_c <- factor(ifelse(as.character(pred_c) %in% c("TP", "TRUE_POSITIVE"), "TP", "FP"), levels = c("TP", "FP"))
-          prob_c <- tryCatch(as.numeric(stats::predict(mod_obj, newdata = x_new, type = "prob")[["TP"]]), error = function(e) NULL)
+          pred_c <- factor(ifelse(.is_positive_class(pred_c), "Homologo_Valido", "Hit_Espurio"), levels = c("Homologo_Valido", "Hit_Espurio"))
+          prob_c <- tryCatch({
+            pr_mat <- stats::predict(mod_obj, newdata = x_new, type = "prob")
+            col_p <- intersect(c("Homologo_Valido", "TP", "TRUE_POSITIVE"), colnames(pr_mat))[1]
+            if (!is.na(col_p)) as.numeric(pr_mat[[col_p]]) else as.numeric(pr_mat[[1]])
+          }, error = function(e) NULL)
           rows[[m_name]] <- compute_classification_metrics(
-            pred = pred_c, obs = y_obs, score = prob_c, positive_class = "TP", model_name = m_name
+            pred = pred_c, obs = y_obs, score = prob_c, positive_class = "Homologo_Valido", model_name = m_name
           )
           cms[[m_name]]    <- table(Prediccion = pred_c, Referencia = y_obs)
           scores[[m_name]] <- prob_c
@@ -709,18 +841,18 @@ evaluate_species_transferability <- function(df_sp,
     eff_min_votes <- min(as.integer(min_votes), length(vote_cols))
     df_consensus <- consolidar_consenso(df_consensus, model_cols = vote_cols, min_votes = eff_min_votes)
     pred_cons <- factor(
-      ifelse(df_consensus$Veredicto_Consenso == "Homologo_Valido", "TP", "FP"),
-      levels = c("TP", "FP")
+      ifelse(df_consensus$Veredicto_Consenso == "Homologo_Valido", "Homologo_Valido", "Hit_Espurio"),
+      levels = c("Homologo_Valido", "Hit_Espurio")
     )
     rows[["Consenso_7_Modelos"]] <- compute_classification_metrics(
       pred = pred_cons,
       obs = y_obs,
-      score = df_consensus$Votos_TP / length(avail_voters),
-      positive_class = "TP",
+      score = df_consensus$Votos_Homologo / length(avail_voters),
+      positive_class = "Homologo_Valido",
       model_name = "Consenso_7_Modelos"
     )
     cms[["Consenso_7_Modelos"]]    <- table(Prediccion = pred_cons, Referencia = y_obs)
-    scores[["Consenso_7_Modelos"]] <- as.numeric(df_consensus$Votos_TP)
+    scores[["Consenso_7_Modelos"]] <- as.numeric(df_consensus$Votos_Homologo)
     preds[["Consenso_7_Modelos"]]  <- pred_cons
   }
 

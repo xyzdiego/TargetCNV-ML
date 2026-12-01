@@ -20,3 +20,4 @@
 ^GUIA_EJECUCION\.md$
 ^.*\.Rproj$
 ^\.Rproj\.user$
+^\.vscode$
