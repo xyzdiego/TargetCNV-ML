@@ -1,6 +1,7 @@
 #!/usr/bin/env Rscript
 
-# Módulo 01: Preparación de datos de CAPTUS, cruce espacial y etiquetado de referencia
+# Preparación de datos CAPTUS: cruce espacial (cromosoma o contigs),
+# etiquetado biológico (Homologo_Valido / Hit_Espurio) y deduplicación intra-locus.
 
 t_start <- Sys.time()
 
@@ -11,7 +12,6 @@ suppressPackageStartupMessages({
   library(tidyr)
 })
 
-# Raíz del repositorio según la ubicación del script
 file_arg <- grep("^--file=", commandArgs(trailingOnly = FALSE), value = TRUE)
 project_root <- if (length(file_arg) > 0) {
   sd <- dirname(normalizePath(sub("^--file=", "", file_arg[1])))
@@ -21,88 +21,86 @@ project_root <- if (length(file_arg) > 0) {
 }
 source(file.path(project_root, "R", "data_processing.R"))
 
-# Definición de argumentos CLI con optparse
 option_list <- list(
   make_option(
     c("-g", "--gff_ref"),
     type = "character",
     default = NULL,
-    help = "Ruta al archivo GFF/GFF3 del genoma de referencia [Obligatorio en escala cromosómica / modo overlap]",
+    help = "GFF/GFF3 del genoma de referencia [Obligatorio en escala cromosómica / modo overlap]",
     metavar = "FILE"
   ),
   make_option(
     c("-c", "--captus_gff"),
     type = "character",
     default = NULL,
-    help = "Ruta al archivo GFF de contigs de CAPTUS (protein_match:NUC) [Obligatorio]",
+    help = "GFF de contigs de CAPTUS (protein_match:NUC) [Obligatorio]",
     metavar = "FILE"
   ),
   make_option(
     c("-s", "--captus_stats"),
     type = "character",
     default = NULL,
-    help = "Ruta al archivo TSV de estadísticas de CAPTUS (captus-extract_stats.tsv) [Obligatorio]",
+    help = "Tabla TSV de estadísticas de CAPTUS (captus-extract_stats.tsv) [Obligatorio]",
     metavar = "FILE"
   ),
   make_option(
     c("-d", "--dict_ref"),
     type = "character",
     default = NULL,
-    help = "Ruta al diccionario de referencia (Excel .xlsx o TSV/CSV) [Opcional]",
+    help = "Diccionario de homología de referencia (Excel .xlsx o TSV/CSV) [Opcional]",
     metavar = "FILE"
   ),
   make_option(
     c("-p", "--sample"),
     type = "character",
     default = NULL,
-    help = "Nombre exacto de la muestra para filtrar en captus_stats (ej. Storvum, Scitrullifolium, S_stella) [Opcional]",
+    help = "Muestra exacta a filtrar en captus_stats (ej. Storvum, Scitrullifolium, S_stella) [Opcional]",
     metavar = "STR"
   ),
   make_option(
     c("--genome_scale"),
     type = "character",
     default = NULL,
-    help = "Escala estructural del genoma: 'chromosome' (escala cromosómica -> overlap con --gff_ref) o 'contig' (escala de contigs -> atributo Target + puente HOG<->OG) [Opcional]",
+    help = "Escala del ensamblaje: 'chromosome' (overlap con --gff_ref) o 'contig' (Target + puente 1:N OG<->HOG) [Opcional]",
     metavar = "STR"
   ),
   make_option(
     c("--target_mode"),
     type = "character",
     default = "overlap",
-    help = "Modo de mapeo espacial: 'overlap' (GenomicRanges con --gff_ref) o 'target_attr' (atributo Target del GFF de CAPTUS para genomas fragmentados) [Por defecto: overlap]",
+    help = "Modo espacial: 'overlap' (GenomicRanges) o 'target_attr' (atributo Target del GFF) [Por defecto: overlap]",
     metavar = "STR"
   ),
   make_option(
     c("-o", "--out_dir"),
     type = "character",
     default = file.path(project_root, "data"),
-    help = "Directorio donde se guardarán los datos preparados [Por defecto: data/]",
+    help = "Carpeta de salida para los datos preparados [Por defecto: data/]",
     metavar = "DIR"
   ),
   make_option(
     c("--out_prefix"),
     type = "character",
     default = "data_prepared",
-    help = "Prefijo de los archivos de salida (.rds y .tsv) [Por defecto: data_prepared]",
+    help = "Prefijo de salida (.rds y .tsv) [Por defecto: data_prepared]",
     metavar = "STR"
   ),
   make_option(
     c("--allow_multi_sample"),
     action = "store_true",
     default = FALSE,
-    help = "Permitir aplicar un mismo GFF sobre múltiples muestras sin --sample (solo para datasets sintéticos MWE)"
+    help = "Permitir aplicar un mismo GFF sobre múltiples muestras sin --sample (útil en datasets sintéticos MWE)"
   )
 )
 
 opt_parser <- OptionParser(
   usage = "Uso: %prog [opciones]",
   option_list = option_list,
-  description = "Prepara datos de CAPTUS, ejecuta cruces espaciales (escala cromosómica o escala de contigs), resuelve redundancias y genera dataset de entrenamiento/transferencia."
+  description = "Prepara datos de CAPTUS, cruza coordenadas espaciales (cromosoma o contigs), etiqueta Homologo_Valido/Hit_Espurio y resuelve redundancias intra-locus."
 )
 
 opt <- parse_args(opt_parser)
 
-# Sincronizar --genome_scale y --target_mode
 if (!is.null(opt$genome_scale)) {
   gs_clean <- tolower(trimws(opt$genome_scale))
   if (gs_clean %in% c("chromosome", "cromosomico", "cromosomica", "cromosómico", "cromosómica", "chr")) {
@@ -118,7 +116,6 @@ if (!is.null(opt$genome_scale)) {
   opt$genome_scale <- if (opt$target_mode == "target_attr") "contig" else "chromosome"
 }
 
-# Validación de argumentos requeridos
 if (is.null(opt$captus_gff) || is.null(opt$captus_stats)) {
   print_help(opt_parser)
   stop("[ERROR] Debe especificar --captus_gff y --captus_stats.", call. = FALSE)
@@ -128,7 +125,7 @@ if (!opt$target_mode %in% c("overlap", "target_attr")) {
 }
 if (opt$target_mode == "overlap" && is.null(opt$gff_ref)) {
   print_help(opt_parser)
-  stop("[ERROR] En escala cromosómica (modo 'overlap') debe especificar --gff_ref (o usar --genome_scale contig / --target_mode target_attr).", call. = FALSE)
+  stop("[ERROR] En escala cromosómica (modo 'overlap') debe especificar --gff_ref (o usar --genome_scale contig).", call. = FALSE)
 }
 if (!is.null(opt$gff_ref) && !file.exists(opt$gff_ref)) {
   stop(sprintf("[ERROR] No se encontró el archivo GFF de referencia: %s", opt$gff_ref), call. = FALSE)
@@ -147,7 +144,7 @@ if (!dir.exists(opt$out_dir)) {
   dir.create(opt$out_dir, recursive = TRUE, showWarnings = FALSE)
 }
 
-cat("[01_prepare_data] Preparación de datos y cruce espacial\n")
+cat("[01_prepare_data] Preparación de datos y validación espacial\n")
 cat(sprintf("  escala: %s (%s)\n",
             if (opt$genome_scale == "chromosome") "cromosómica" else "contigs",
             opt$target_mode))
@@ -166,7 +163,7 @@ gff_captus_raw <- rtracklayer::import(opt$captus_gff)
 gff_captus <- filter_gff_features(gff_captus_raw, feature_type = "protein_match:NUC")
 cat(sprintf("   -> Marcadores funcionales (NUC) CAPTUS: %d\n", length(gff_captus)))
 
-# 2. Intersección espacial o extracción desde atributo Target
+# 2. Cruce espacial o lectura del atributo Target
 n_genes_ref <- NA_integer_
 if (opt$target_mode == "overlap") {
   gff_ref_raw <- rtracklayer::import(opt$gff_ref)
@@ -183,7 +180,7 @@ if (opt$target_mode == "overlap") {
   cat(sprintf("   -> Hits únicos extraídos desde Target tras colapsar exones: %d\n", nrow(df_cruces)))
 }
 
-# 3. Clasificación con diccionario de referencia (si está disponible)
+# 3. Contraste frente al diccionario de homología
 cat("[3/6] Evaluando correspondencia con diccionario de referencia...\n")
 db_sheets <- NULL
 n_ogs_captus <- length(unique(df_cruces$OG_Captus))
@@ -195,8 +192,11 @@ if (!is.null(opt$dict_ref) && file.exists(opt$dict_ref)) {
   puente_og_hog <- attr(dict_ref, "puente_og_hog")
   if (!is.null(puente_og_hog)) {
     n_ogs_bridge <- sum(unique(df_cruces$OG_Captus) %in% puente_og_hog$OG_ID)
-    cat(sprintf("   -> Puente OG <-> HOG activado: %d de %d OGs de CAPTUS cubiertos por el puente.\n",
-                n_ogs_bridge, n_ogs_captus))
+    n_multi_ogs  <- length(unique(puente_og_hog$OG_ID[puente_og_hog$n_hogs_por_og > 1L]))
+    cat(sprintf(
+      "   -> Puente 1:N OG <-> HOG activado: %d/%d OGs de CAPTUS cubiertos (%d OGs con subclados HOG hermanos preservados sin desempate arbitrario).\n",
+      n_ogs_bridge, n_ogs_captus, n_multi_ogs
+    ))
   }
 
   col_locus <- intersect(c("Locus_Benoit", "Locus_Ref_Limpio", "Locus", "gene_id"), colnames(dict_ref))[1]
@@ -217,8 +217,8 @@ if (!is.null(opt$dict_ref) && file.exists(opt$dict_ref)) {
     dict_og_col = col_og
   )
 } else {
-  cat("  [AVISO] No se proporcionó diccionario (--dict_ref): todos los hits con solape espacial se marcarán\n")
-  cat("          como TRUE_POSITIVE. Con esta salida NO es posible entrenar (02_train_models.R requiere TP y FP).\n")
+  cat("  [AVISO] No se proporcionó diccionario (--dict_ref): los hits con solape espacial se marcarán\n")
+  cat("          como Homologo_Valido. Sin ambas clases no es posible entrenar en 02_train_models.R.\n")
   df_clasificacion <- df_cruces %>%
     dplyr::mutate(
       ID_Captus = dplyr::if_else(
@@ -226,7 +226,7 @@ if (!is.null(opt$dict_ref) && file.exists(opt$dict_ref)) {
         ID_Captus,
         paste0(ID_Captus, "__00")
       ),
-      Validacion_Espacial = "TRUE_POSITIVE",
+      Validacion_Espacial = "Homologo_Valido",
       Doble_Control_Biologico = "1_Hit_Espacial_Valido"
     ) %>%
     dplyr::distinct(ID_Captus, .keep_all = TRUE)
@@ -267,7 +267,7 @@ stats_integrado <- stats_limpio %>%
   dplyr::left_join(df_clasificacion, by = c("ID_GFF_Compatible" = "ID_Captus")) %>%
   dplyr::filter(marker_type == "NUC") %>%
   dplyr::mutate(
-    Validacion_Espacial = tidyr::replace_na(Validacion_Espacial, "FALSE_POSITIVE"),
+    Validacion_Espacial = tidyr::replace_na(Validacion_Espacial, "Hit_Espurio"),
     Doble_Control_Biologico = tidyr::replace_na(Doble_Control_Biologico, "4_Ruido_Intergenico_o_Intron"),
     ref_len_matched = as.numeric(ref_len_matched),
     pct_recovered = as.numeric(pct_recovered),
@@ -303,9 +303,9 @@ saveRDS(stats_preparado, file = out_rds)
 elapsed_sec <- as.numeric(difftime(Sys.time(), t_start, units = "secs"))
 
 cat("\nResumen de preparación:\n")
-cat(sprintf("  secuencias NUC: %d | TP: %d | FP/redundantes: %d\n",
+cat(sprintf("  secuencias NUC: %d | Homologo_Valido: %d | Hit_Espurio: %d\n",
             nrow(stats_preparado),
-            sum(stats_preparado$Validacion_Espacial == "TRUE_POSITIVE"),
-            sum(stats_preparado$Validacion_Espacial == "FALSE_POSITIVE")))
+            sum(stats_preparado$Validacion_Espacial == "Homologo_Valido"),
+            sum(stats_preparado$Validacion_Espacial == "Hit_Espurio")))
 print(table(stats_preparado$Doble_Control_Biologico))
 cat(sprintf("Salidas: %s | %s (%.2f s)\n", out_tsv, out_rds, elapsed_sec))

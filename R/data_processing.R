@@ -1,6 +1,5 @@
-# Funciones de cruce espacial GFF, diccionario de homología y conteo de copias (CNV)
+# Funciones de cruce espacial GFF, diccionario de homología 1:N (OG/HOG) y conteo de copias (CNV)
 
-# Estandariza IDs de CAPTUS: extrae el ortogrupo (OGxxxx) y arma la clave OGxxxx__hit.
 clean_captus_ids <- function(df, ref_col = "ref_name", hit_col = "hit") {
   stopifnot(is.data.frame(df))
   stopifnot(ref_col %in% colnames(df))
@@ -16,7 +15,6 @@ clean_captus_ids <- function(df, ref_col = "ref_name", hit_col = "hit") {
     )
 }
 
-# Filtra anotaciones por tipo (p. ej. "gene" o "protein_match:NUC") y limpia prefijos de ID.
 filter_gff_features <- function(gff, feature_type = "gene") {
   stopifnot(inherits(gff, "GRanges"))
 
@@ -29,7 +27,6 @@ filter_gff_features <- function(gff, feature_type = "gene") {
   filtrado
 }
 
-# Remueve prefijos de especie/contig cuando no hay seqlevels en común entre GFF de consulta y referencia.
 harmonize_gff_seqlevels <- function(query_gff,
                                     subject_gff,
                                     prefix_regex = "^[Ss]citrullifolium_|^[Ss]torvum_|^contig_") {
@@ -46,14 +43,13 @@ harmonize_gff_seqlevels <- function(query_gff,
     }
   }, error = function(e) {
     warning(
-      sprintf("No se pudieron armonizar los seqlevels (%s); se usarán los nombres originales.", conditionMessage(e)),
+      sprintf("No se pudieron armonizar los seqlevels (%s); se usar\u00e1n los nombres originales.", conditionMessage(e)),
       call. = FALSE
     )
   })
   list(query_gff = query_gff, subject_gff = subject_gff)
 }
 
-# Cruce espacial entre contigs de CAPTUS y genes de referencia (por cromosoma y hebra).
 find_spatial_overlaps <- function(query_gff, subject_gff, ignore_strand = FALSE) {
   stopifnot(inherits(query_gff, "GRanges"))
   stopifnot(inherits(subject_gff, "GRanges"))
@@ -81,7 +77,7 @@ find_spatial_overlaps <- function(query_gff, subject_gff, ignore_strand = FALSE)
     }
   }, error = function(e) {
     warning(
-      sprintf("findOverlaps falló (%s); usando comparación directa de intervalos.", conditionMessage(e)),
+      sprintf("findOverlaps fall\u00f3 (%s); usando comparaci\u00f3n directa de intervalos.", conditionMessage(e)),
       call. = FALSE
     )
     q_seq <- as.character(GenomicRanges::seqnames(query_gff))
@@ -142,7 +138,6 @@ find_spatial_overlaps <- function(query_gff, subject_gff, ignore_strand = FALSE)
   df_cruces
 }
 
-# Para genomas en contigs (p. ej. S. stellatiglandulosum), extrae el gen objetivo desde el atributo Target de Scipio.
 extract_target_loci_from_gff <- function(query_gff) {
   stopifnot(inherits(query_gff, "GRanges"))
   if (!"Target" %in% colnames(GenomicRanges::mcols(query_gff))) {
@@ -168,7 +163,6 @@ extract_target_loci_from_gff <- function(query_gff) {
     dplyr::distinct()
 }
 
-# Carga el diccionario de homología (Excel de laboratorio o TSV/CSV) filtrado por las rutas de metabolismo secundario.
 load_reference_dictionary <- function(dict_path, species = NULL) {
   stopifnot(file.exists(dict_path))
 
@@ -187,7 +181,7 @@ load_reference_dictionary <- function(dict_path, species = NULL) {
     }
     sheets <- readxl::excel_sheets(dict_path)
 
-    # Caso 1: S. stellatiglandulosum (escala de contigs, reconciliación HOG_ID <-> OG_ID)
+    # Caso 1: S. stellatiglandulosum (escala de contigs, reconciliación 1:N OG_ID <-> HOG_ID)
     if (!is.null(species) && grepl("stella", species, ignore.case = TRUE) &&
         all(c("CNV_Perez", "Contigs_probe_design", "Sequences_Torva") %in% sheets)) {
       columna_ste <- "S._stellatiglandulosum"
@@ -235,16 +229,23 @@ load_reference_dictionary <- function(dict_path, species = NULL) {
         dplyr::mutate(Locus_Benoit = stringr::str_remove(Locus_Benoit, "\\.[0-9]+$")) %>%
         dplyr::distinct()
 
-      # Reconcilia grupos jerárquicos HOG_ID con ortogrupos pangenómicos OG_ID mediante la tabla de diseño de sondas
+      # Relación filogenómica completa 1:N entre ortogrupos pangenómicos (OG_ID) y
+      # ortogrupos jerárquicos hermanos (HOG_ID en Solanum), ponderada por soporte de sondas
+      # (contando pares antes de deduplicar para evitar empates arbitrarios por orden de fila).
       puente_og_hog <- readxl::read_excel(dict_path, sheet = "Contigs_probe_design") %>%
-        dplyr::select(OG_ID = OG_ID_Pangenomes, HOG_ID = HOG_ID_Solanum) %>%
-        dplyr::filter(!is.na(OG_ID), !is.na(HOG_ID)) %>%
-        dplyr::distinct() %>%
-        dplyr::add_count(OG_ID, name = "n_hog") %>%
+        dplyr::transmute(
+          OG_ID  = trimws(as.character(OG_ID_Pangenomes)),
+          HOG_ID = trimws(as.character(HOG_ID_Solanum))
+        ) %>%
+        dplyr::filter(!is.na(OG_ID), nzchar(OG_ID), !is.na(HOG_ID), nzchar(HOG_ID)) %>%
+        dplyr::count(OG_ID, HOG_ID, name = "n_probes") %>%
         dplyr::group_by(OG_ID) %>%
-        dplyr::slice_max(order_by = n_hog, n = 1, with_ties = FALSE) %>%
-        dplyr::ungroup() %>%
-        dplyr::select(OG_ID, HOG_ID)
+        dplyr::mutate(
+          n_hogs_por_og = dplyr::n(),
+          relacion_og_hog = dplyr::if_else(n_hogs_por_og == 1L, "1:1", "1:N_subclados")
+        ) %>%
+        dplyr::arrange(OG_ID, dplyr::desc(n_probes), HOG_ID) %>%
+        dplyr::ungroup()
 
       attr(dict_ste, "puente_og_hog") <- puente_og_hog
       attr(dict_ste, "genome_scale")  <- "contig"
@@ -340,7 +341,6 @@ load_reference_dictionary <- function(dict_path, species = NULL) {
       return(dict_benoit)
     }
 
-    # Caso 4: libro Excel simplificado con dos hojas o tabla única
     if (all(c("CNV_Benoit", "Sequences_Torva") %in% sheets)) {
       cnv_b <- readxl::read_excel(dict_path, sheet = "CNV_Benoit") %>%
         dplyr::select(OG_ID, Probe_ID, dplyr::any_of(c("S._torvum", "S_torvum")))
@@ -361,7 +361,9 @@ load_reference_dictionary <- function(dict_path, species = NULL) {
   utils::read.delim(dict_path, sep = sep_char, stringsAsFactors = FALSE)
 }
 
-# Contrasta hits espaciales contra el diccionario de homología (OG_ID directo o puente OG_ID/HOG_ID).
+# Contrasta hits espaciales contra el diccionario de homología y asigna etiquetas
+# biológicas ('Homologo_Valido' vs. 'Hit_Espurio'). En escala de contigs evalúa
+# pertenencia 1:N (OG_ID, HOG_ID) con soporte de sondas n_probes sin empates arbitrarios.
 classify_spatial_hits <- function(df_cruces,
                                   dict_ref,
                                   locus_col = "Locus_Ref_Limpio",
@@ -382,30 +384,45 @@ classify_spatial_hits <- function(df_cruces,
 
   puente_og_hog <- attr(dict_ref, "puente_og_hog")
 
-  # Reconciliación jerárquica OG_ID <-> HOG_ID para ensamblajes a escala de contigs
   if (!is.null(puente_og_hog)) {
+    puente_norm <- puente_og_hog %>%
+      dplyr::mutate(
+        OG_ID  = trimws(as.character(OG_ID)),
+        HOG_ID = trimws(as.character(HOG_ID))
+      )
+    if (!"n_probes" %in% colnames(puente_norm)) {
+      puente_norm <- puente_norm %>% dplyr::count(OG_ID, HOG_ID, name = "n_probes")
+    } else {
+      puente_norm <- puente_norm %>%
+        dplyr::group_by(OG_ID, HOG_ID) %>%
+        dplyr::summarise(n_probes = sum(as.integer(n_probes), na.rm = TRUE), .groups = "drop")
+    }
+    puente_norm <- puente_norm %>%
+      dplyr::mutate(match_puente = TRUE)
+
+    by_pair <- stats::setNames(c("OG_ID", "HOG_ID"), c("OG_Captus", dict_og_col))
+
     df_clasificacion <- df_cruces %>%
       dplyr::left_join(dict_ref, by = stats::setNames(dict_locus_col, locus_col), relationship = "many-to-many") %>%
-      dplyr::left_join(puente_og_hog, by = c("OG_Captus" = "OG_ID"), relationship = "many-to-one") %>%
+      dplyr::left_join(puente_norm, by = by_pair, relationship = "many-to-many") %>%
       dplyr::mutate(
         ID_Captus = dplyr::if_else(
           stringr::str_detect(ID_Captus, "__[0-9]+$"),
           ID_Captus,
           paste0(ID_Captus, "__00")
         ),
-        Validacion_Estricta = dplyr::case_when(
-          !is.na(.data[[dict_og_col]]) & !is.na(HOG_ID) & HOG_ID == .data[[dict_og_col]] ~ "TRUE_POSITIVE",
-          TRUE ~ "FALSE_POSITIVE"
-        ),
-        Validacion_Espacial = Validacion_Estricta,
+        n_probes = tidyr::replace_na(as.integer(n_probes), 0L),
+        es_valido = !is.na(.data[[dict_og_col]]) & !is.na(match_puente) & as.logical(match_puente),
+        Validacion_Espacial = dplyr::if_else(es_valido, "Homologo_Valido", "Hit_Espurio"),
         Doble_Control_Biologico = dplyr::case_when(
-          Validacion_Estricta == "TRUE_POSITIVE" ~ "1_Validado_Exacto",
-          !is.na(.data[[dict_og_col]]) & (is.na(HOG_ID) | HOG_ID != .data[[dict_og_col]]) ~ "3_Hit_Cruzado_OG_Vecino",
+          es_valido ~ "1_Validado_Exacto",
+          !is.na(.data[[dict_og_col]]) & !es_valido ~ "3_Hit_Cruzado_OG_Vecino",
           TRUE ~ "4_Expansion_No_Anotada_o_Ruido"
         ),
-        prioridad = dplyr::if_else(Doble_Control_Biologico == "1_Validado_Exacto", 0L, 1L)
+        prioridad = dplyr::if_else(es_valido, 0L, 1L),
+        hog_ord   = tidyr::replace_na(as.character(.data[[dict_og_col]]), "~")
       ) %>%
-      dplyr::arrange(prioridad) %>%
+      dplyr::arrange(prioridad, dplyr::desc(n_probes), hog_ord) %>%
       dplyr::distinct(ID_Captus, .keep_all = TRUE) %>%
       dplyr::select(
         ID_Captus,
@@ -428,15 +445,15 @@ classify_spatial_hits <- function(df_cruces,
     dplyr::left_join(dict_ref, by = stats::setNames(dict_locus_col, locus_col), relationship = "many-to-many") %>%
     dplyr::mutate(
       Validacion_Espacial = dplyr::case_when(
-        !is.na(.data[[dict_og_col]]) & OG_Captus == .data[[dict_og_col]] ~ "TRUE_POSITIVE",
-        TRUE ~ "FALSE_POSITIVE"
+        !is.na(.data[[dict_og_col]]) & OG_Captus == .data[[dict_og_col]] ~ "Homologo_Valido",
+        TRUE ~ "Hit_Espurio"
       ),
       Doble_Control_Biologico = dplyr::case_when(
-        Validacion_Espacial == "TRUE_POSITIVE" ~ "1_Validado_Benoit_Exacto",
+        Validacion_Espacial == "Homologo_Valido" ~ "1_Validado_Benoit_Exacto",
         !is.na(.data[[dict_og_col]]) & OG_Captus != .data[[dict_og_col]] ~ "2_Hit_Cruzado_OG_Vecino",
         is.na(.data[[dict_og_col]]) ~ "3_Expansion_Nueva_Genoma"
       ),
-      prioridad = dplyr::if_else(Validacion_Espacial == "TRUE_POSITIVE", 0L, 1L)
+      prioridad = dplyr::if_else(Validacion_Espacial == "Homologo_Valido", 0L, 1L)
     ) %>%
     dplyr::arrange(prioridad) %>%
     dplyr::distinct(ID_Captus, .keep_all = TRUE) %>%
@@ -448,7 +465,8 @@ classify_spatial_hits <- function(df_cruces,
     )
 }
 
-# Resuelve redundancias intra-locus: conserva como TP solo el contig con mayor ref_len_matched y pct_recovered.
+# Deduplicación intra-locus: conserva como Homologo_Valido solo el contig de mayor
+# longitud alineada (ref_len_matched) y cobertura (pct_recovered) por gen de referencia.
 resolve_redundancies <- function(df,
                                  locus_col = "Locus_Ref_Limpio",
                                  class_col = "Validacion_Espacial",
@@ -466,16 +484,20 @@ resolve_redundancies <- function(df,
     ) %>%
     dplyr::mutate(
       Es_Redundante = dplyr::if_else(
-        .data[[class_col]] == "TRUE_POSITIVE" &
+        .data[[class_col]] %in% c("Homologo_Valido", "TRUE_POSITIVE") &
           !is.na(.data[[locus_col]]) &
           dplyr::row_number() > 1,
         TRUE,
         FALSE
       ),
-      Validacion_Espacial = dplyr::if_else(Es_Redundante, "FALSE_POSITIVE", .data[[class_col]]),
+      Validacion_Espacial = dplyr::case_when(
+        Es_Redundante ~ "Hit_Espurio",
+        .data[[class_col]] %in% c("Homologo_Valido", "TRUE_POSITIVE") ~ "Homologo_Valido",
+        TRUE ~ "Hit_Espurio"
+      ),
       Doble_Control_Biologico = dplyr::if_else(
         Es_Redundante,
-        "5_TP_Redundante_Degradado",
+        "5_Homologo_Redundante_Degradado",
         dplyr::coalesce(.data[["Doble_Control_Biologico"]], "4_Ruido_Intergenico_o_Intron")
       )
     ) %>%
@@ -493,7 +515,6 @@ resolve_redundancies <- function(df,
   out
 }
 
-# Prepara el dataset etiquetado (TP/FP) de una especie receptora a escala cromosómica o de contigs.
 prepare_transfer_species_data <- function(sample_name,
                                           genome_scale = c("chromosome", "contig"),
                                           captus_gff,
@@ -504,7 +525,7 @@ prepare_transfer_species_data <- function(sample_name,
   genome_scale <- match.arg(genome_scale)
   stopifnot(file.exists(captus_gff), file.exists(captus_stats), file.exists(dict_ref))
   if (genome_scale == "chromosome" && (is.null(gff_ref) || !file.exists(gff_ref))) {
-    stop(sprintf("Para escala cromosómica (%s) hace falta un archivo gff_ref válido.", sample_name), call. = FALSE)
+    stop(sprintf("Para escala cromos\u00f3mica (%s) hace falta un archivo gff_ref v\u00e1lido.", sample_name), call. = FALSE)
   }
 
   if (!requireNamespace("rtracklayer", quietly = TRUE)) {
@@ -549,7 +570,7 @@ prepare_transfer_species_data <- function(sample_name,
     dplyr::left_join(df_clasificacion, by = c("ID_GFF_Compatible" = "ID_Captus")) %>%
     dplyr::filter(marker_type == "NUC") %>%
     dplyr::mutate(
-      Validacion_Espacial = tidyr::replace_na(Validacion_Espacial, "FALSE_POSITIVE"),
+      Validacion_Espacial = tidyr::replace_na(Validacion_Espacial, "Hit_Espurio"),
       Doble_Control_Biologico = tidyr::replace_na(Doble_Control_Biologico, "4_Ruido_Intergenico_o_Intron"),
       ref_len_matched = as.numeric(ref_len_matched),
       pct_recovered = as.numeric(pct_recovered),
@@ -584,7 +605,6 @@ prepare_transfer_species_data <- function(sample_name,
   stats_preparado
 }
 
-# Cuenta copias por muestra y ortogrupo aplicando el umbral de cobertura a copias secundarias.
 extract_cnv_matrix <- function(df,
                                sample_col = "Sample",
                                locus_col = "Locus_Ortogrupo",
@@ -597,7 +617,7 @@ extract_cnv_matrix <- function(df,
   stopifnot("pct_recovered" %in% colnames(df))
 
   df_filtrado <- df
-  if (verdict_col %in% colnames(df)) {
+  if (!is.null(verdict_col) && nzchar(verdict_col) && verdict_col %in% colnames(df)) {
     df_filtrado <- df_filtrado %>%
       dplyr::filter(.data[[verdict_col]] %in% c("Homologo_Valido", "Ortologo_Valido"))
   }
