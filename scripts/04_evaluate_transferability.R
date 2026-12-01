@@ -1,8 +1,8 @@
 #!/usr/bin/env Rscript
 
-# Módulo 04: Evaluación de transferibilidad filogenética inter-especie,
-# concordancia de número de copias a nivel de ortogrupo y calibración (30%-80%)
-# del umbral de cobertura sobre genomas a escala cromosómica y de contigs
+# Evaluación de transferibilidad inter-especie sin reentrenamiento, concordancia
+# de copias por ortogrupo (OOF en la especie donante y externa en receptoras) y
+# calibración empírica del umbral --cov_threshold (30%-95%, con contraste Sin_Filtro_ML).
 
 t_start <- Sys.time()
 
@@ -152,7 +152,7 @@ option_list <- list(
 opt_parser <- OptionParser(
   usage = "Uso: %prog [opciones]",
   option_list = option_list,
-  description = "Evalúa sin reentrenamiento la transferibilidad filogenética de los modelos de S. torvum sobre especies receptoras, calcula la concordancia de número de copias por ortogrupo (Spearman rho, Kappa cuadrático ponderado, RMSE y concordancia exacta) y calibra --cov_threshold entre 30% y 80%."
+  description = "Evalúa sin reentrenamiento la transferibilidad filogenética de los modelos de S. torvum sobre especies receptoras, calcula la concordancia CNV por ortogrupo (OOF en donante) y calibra --cov_threshold (30%-95%, Consenso vs. Sin_Filtro_ML)."
 )
 
 opt <- parse_args(opt_parser)
@@ -221,7 +221,6 @@ bench_donor <- if (file.exists(bench_donor_file)) {
 
 sources_df <- load_sources_citations(opt$sources, proj_root = project_root)
 
-# Función auxiliar para cargar un dataset preparado o generarlo desde data/reference/
 resolve_species_dataset <- function(data_path,
                                     sample_id,
                                     genome_scale,
@@ -289,7 +288,7 @@ build_species_info <- function(df_sp, sample_id, sci_name, short_name, genome_sc
   algo_txt <- if (genome_scale == "chromosome") {
     "Intersección espacial estricta por cromosoma y hebra (GenomicRanges::findOverlaps, ignore.strand = FALSE) frente a la anotación GFF3 de referencia, seguida de deduplicación intra-locus."
   } else {
-    "Extracción directa de identificadores génicos desde el atributo Target de Scipio/CAPTUS, reconciliación de grupos jerárquicos HOG_ID con ortogrupos pangenómicos OG_ID mediante la tabla puente del diseño de sondas y deduplicación intra-locus."
+    "Extracción directa de identificadores génicos desde el atributo Target de Scipio/CAPTUS, reconciliación 1:N entre ortogrupos pangenómicos OG_ID y subclados jerárquicos HOG_ID respaldados por sondas (sin descartes arbitrarios por empates) y deduplicación intra-locus."
   }
 
   list(
@@ -358,10 +357,11 @@ cat("[3/6] Evaluando desempeño de clasificación inter-especie...\n")
 transfer_results <- list()
 multi_rows <- list()
 
+donor_label <- "S. torvum (Donante CV-OOF)"
 if (!is.null(bench_donor) && nrow(bench_donor) > 0) {
   multi_rows[["donor"]] <- bench_donor %>%
     dplyr::mutate(
-      Especie = "S. torvum (Donante CV)",
+      Especie = donor_label,
       Escala_Genoma = "Escala Cromosómica",
       .before = 1
     )
@@ -371,8 +371,17 @@ concordance_rows <- list()
 concordance_pairs_list <- list()
 sensitivity_rows <- list()
 
-# Evaluar también concordancia de copias y curva de sensibilidad en la especie donante si está disponible
-if (!is.null(opt$donor_data) && nzchar(opt$donor_data) && file.exists(opt$donor_data)) {
+# Concordancia CNV y curva de sensibilidad (30%-95%) en la especie donante usando predicciones OOF
+donor_oof_file <- file.path(opt$models_dir, "donor_oof_consensus.rds")
+df_donor_cons <- NULL
+if (file.exists(donor_oof_file)) {
+  df_donor_cons <- readRDS(donor_oof_file)
+  cat("   -> Usando predicciones estrictamente OOF de S. torvum (donor_oof_consensus.rds)\n")
+} else if (!is.null(opt$donor_data) && nzchar(opt$donor_data) && file.exists(opt$donor_data)) {
+  warning(
+    "[04_evaluate_transferability] No se encontró donor_oof_consensus.rds; usando evaluación directa sobre --donor_data.",
+    call. = FALSE
+  )
   df_donor_raw <- if (grepl("\\.rds$", opt$donor_data, ignore.case = TRUE)) {
     readRDS(opt$donor_data)
   } else {
@@ -387,38 +396,33 @@ if (!is.null(opt$donor_data) && nzchar(opt$donor_data) && file.exists(opt$donor_
     ml_voters = ml_voters,
     min_votes = opt$min_votes
   )
-  if ("Consenso_7_Modelos" %in% eval_donor$benchmark$Modelo && !is.null(multi_rows[["donor"]])) {
-    row_c7_donor <- eval_donor$benchmark %>%
-      dplyr::filter(Modelo == "Consenso_7_Modelos") %>%
-      dplyr::mutate(Especie = "S. torvum (Donante CV)", Escala_Genoma = "Escala Cromosómica", .before = 1)
-    if (!"Consenso_7_Modelos" %in% multi_rows[["donor"]]$Modelo) {
-      multi_rows[["donor"]] <- dplyr::bind_rows(multi_rows[["donor"]], row_c7_donor)
-    }
+  df_donor_cons <- eval_donor$df_consensus
+}
+
+if (!is.null(df_donor_cons) && "Veredicto_Consenso" %in% colnames(df_donor_cons)) {
+  conc_d <- evaluate_cnv_concordance(
+    df_consenso = df_donor_cons,
+    cov_threshold = opt$cov_threshold,
+    sample_col = "Sample",
+    locus_col = "Locus_Ortogrupo",
+    verdict_col = "Veredicto_Consenso"
+  )
+  if (nrow(conc_d$summary) > 0) {
+    concordance_rows[["storvum"]] <- conc_d$summary %>%
+      dplyr::mutate(Especie = donor_label, Escala_Genoma = "Escala Cromosómica", .before = 1)
+    concordance_pairs_list[["storvum"]] <- conc_d$pairs %>%
+      dplyr::mutate(Especie = donor_label, Escala_Genoma = "Escala Cromosómica", .before = 1)
   }
-  if ("Veredicto_Consenso" %in% colnames(eval_donor$df_consensus)) {
-    conc_d <- evaluate_cnv_concordance(
-      df_consenso = eval_donor$df_consensus,
-      cov_threshold = opt$cov_threshold,
-      sample_col = "Sample",
-      locus_col = "Locus_Ortogrupo",
-      verdict_col = "Veredicto_Consenso"
-    )
-    if (nrow(conc_d$summary) > 0) {
-      concordance_rows[["storvum"]] <- conc_d$summary %>%
-        dplyr::mutate(Especie = "S. torvum (Donante)", Escala_Genoma = "Escala Cromosómica", .before = 1)
-      concordance_pairs_list[["storvum"]] <- conc_d$pairs %>%
-        dplyr::mutate(Especie = "S. torvum (Donante)", Escala_Genoma = "Escala Cromosómica", .before = 1)
-    }
-    sens_d <- evaluate_cnv_threshold_sensitivity(
-      df_consenso = eval_donor$df_consensus,
-      thresholds = seq(30, 80, by = 5),
-      sample_col = "Sample",
-      locus_col = "Locus_Ortogrupo",
-      verdict_col = "Veredicto_Consenso"
-    )
-    sensitivity_rows[["storvum"]] <- sens_d %>%
-      dplyr::mutate(Especie = "S. torvum (Donante)", Escala_Genoma = "Escala Cromosómica", .before = 1)
-  }
+  sens_d <- evaluate_cnv_threshold_sensitivity(
+    df_consenso = df_donor_cons,
+    thresholds = seq(30, 95, by = 5),
+    sample_col = "Sample",
+    locus_col = "Locus_Ortogrupo",
+    verdict_col = "Veredicto_Consenso",
+    include_unfiltered = TRUE
+  )
+  sensitivity_rows[["storvum"]] <- sens_d %>%
+    dplyr::mutate(Especie = donor_label, Escala_Genoma = "Escala Cromosómica", .before = 1)
 }
 
 for (sp_key in names(species_specs)) {
@@ -461,10 +465,10 @@ for (sp_key in names(species_specs)) {
 
   sc_lbl <- if (sp_cfg$genome_scale == "chromosome") "Escala Cromosómica" else "Escala de Contigs"
   cat(sprintf(
-    "   -> %-24s [%s]: n = %d (TP = %d, FP = %d) | Modelos evaluados = %d\n",
+    "   -> %-24s [%s]: n = %d (Homologo_Valido = %d, Hit_Espurio = %d) | Modelos evaluados = %d\n",
     sp_cfg$short_name, sc_lbl, nrow(res_bal_sp$df_clean),
-    sum(res_bal_sp$df_clean$Clase_Real == "TP"),
-    sum(res_bal_sp$df_clean$Clase_Real == "FP"),
+    sum(res_bal_sp$df_clean$Clase_Real == "Homologo_Valido"),
+    sum(res_bal_sp$df_clean$Clase_Real == "Hit_Espurio"),
     nrow(res_bal_sp$benchmark)
   ))
 
@@ -493,10 +497,11 @@ for (sp_key in names(species_specs)) {
 
     sens_sp <- evaluate_cnv_threshold_sensitivity(
       df_consenso = res_bal_sp$df_consensus,
-      thresholds = seq(30, 80, by = 5),
+      thresholds = seq(30, 95, by = 5),
       sample_col = "Sample",
       locus_col = "Locus_Ortogrupo",
-      verdict_col = "Veredicto_Consenso"
+      verdict_col = "Veredicto_Consenso",
+      include_unfiltered = TRUE
     )
     sensitivity_rows[[sp_key]] <- sens_sp %>%
       dplyr::mutate(Especie = sp_cfg$short_name, Escala_Genoma = sc_lbl, .before = 1)
@@ -554,17 +559,17 @@ if (nrow(df_cnv_sensitivity) > 0) {
   )
 }
 
-# 5. Gráfico comparativo de calibración empírica del umbral --cov_threshold (30% a 80%)
-cat("[5/6] Generando curva multiespecie de calibración del umbral --cov_threshold...\n")
+# 5. Gráfico comparativo de calibración empírica del umbral --cov_threshold (30% a 95%)
+cat("[5/6] Generando curva multiespecie de calibración del umbral --cov_threshold (30%-95%)...\n")
 if (nrow(df_cnv_sensitivity) > 0) {
   p_tr_sens <- plot_cnv_threshold_sensitivity(
     df_sens = df_cnv_sensitivity,
     active_threshold = opt$cov_threshold,
-    title = "Calibración Empírica Multiespecie del Umbral de Cobertura (--cov_threshold)"
+    title = "Calibración Multiespecie de --cov_threshold (30%-95%: Consenso vs. Sin Filtro ML)"
   )
   tryCatch({
-    ggplot2::ggsave(file.path(opt$out_dir, "plot_transfer_threshold_sensitivity.pdf"), plot = p_tr_sens, width = 8.5, height = 5.2)
-    ggplot2::ggsave(file.path(opt$out_dir, "plot_transfer_threshold_sensitivity.png"), plot = p_tr_sens, width = 8.5, height = 5.2, dpi = 300)
+    ggplot2::ggsave(file.path(opt$out_dir, "plot_transfer_threshold_sensitivity.pdf"), plot = p_tr_sens, width = 9.0, height = 5.6)
+    ggplot2::ggsave(file.path(opt$out_dir, "plot_transfer_threshold_sensitivity.png"), plot = p_tr_sens, width = 9.0, height = 5.6, dpi = 300)
   }, error = function(e) {
     warning(sprintf("Aviso al guardar curva de sensibilidad multiespecie: %s", e$message))
   })
@@ -644,7 +649,7 @@ if (!opt$render_report) {
 elapsed_sec <- as.numeric(difftime(Sys.time(), t_start, units = "secs"))
 
 if (nrow(df_cnv_concordance) > 0) {
-  cat("\nConcordancia de número de copias a nivel de ortogrupo (S. torvum en muestra donante; receptoras sin reentrenamiento):\n")
+  cat("\nConcordancia de número de copias a nivel de ortogrupo (S. torvum en CV-OOF agrupada; receptoras sin reentrenamiento):\n")
   print(
     df_cnv_concordance %>%
       dplyr::mutate(
@@ -657,4 +662,3 @@ if (nrow(df_cnv_concordance) > 0) {
   )
 }
 cat(sprintf("\nArtefactos de transferencia guardados en %s (%.2f s)\n", opt$out_dir, elapsed_sec))
-

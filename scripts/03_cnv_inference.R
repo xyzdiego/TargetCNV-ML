@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
 
-# Módulo 03: Inferencia de variación en el número de copias (CNV), votación de
-# consenso multimodelo, calibración empírica del umbral de cobertura y concordancia
+# Inferencia de variación en el número de copias (CNV) por consenso de 7 modelos,
+# barrido de calibración de cobertura (30%-95%) y evaluación de concordancia por ortogrupo.
 
 t_start <- Sys.time()
 
@@ -116,7 +116,7 @@ option_list <- list(
 opt_parser <- OptionParser(
   usage = "Uso: %prog [opciones]",
   option_list = option_list,
-  description = "Aplica el consenso de 7 modelos (clasificadores supervisados + cortes de Youden + heurístico ponderado), estima la matriz CNV por ortogrupo, calibra la sensibilidad de --cov_threshold (30%-80%) y evalúa concordancia de copias cuando hay referencia."
+  description = "Aplica el consenso de 7 modelos (Homologo_Valido vs. Hit_Espurio), estima la matriz CNV por ortogrupo, calibra --cov_threshold (30%-95%) y evalúa concordancia de copias cuando hay referencia."
 )
 
 opt <- parse_args(opt_parser)
@@ -162,7 +162,6 @@ voters_objetivo <- if (!is.null(consensus_spec) && !is.null(consensus_spec$ml_vo
   c("ElasticNet", "NaiveBayes", "SVM_Polinomial", "Red_Neuronal")
 }
 
-# Carga dinámica respetando consensus_spec$ml_voters y modelos de respaldo habituales
 candidate_names <- unique(c(
   voters_objetivo,
   "ElasticNet", "NaiveBayes", "SVM_Polinomial", "Red_Neuronal", "LDA", "MLP"
@@ -177,7 +176,6 @@ for (m_name in candidate_names) {
   }
 }
 
-# Si algún votante solicitado no estaba como archivo individual, completar desde la lista agrupada
 missing_voters <- setdiff(voters_objetivo, names(ml_models))
 if (length(ml_models) == 0L || length(missing_voters) > 0L) {
   bundle_candidates <- c(
@@ -265,13 +263,17 @@ for (mod_name in top_ml_names) {
   mod_obj  <- ml_models[[mod_name]]
   if (inherits(mod_obj, "caretStack")) {
     pr_s <- predict_stacking_probs(mod_obj, newdata = df_x_pred)
-    pred_raw <- ifelse(pr_s >= 0.5, "TP", "FP")
+    pred_raw <- ifelse(pr_s >= 0.5, "Homologo_Valido", "Hit_Espurio")
   } else {
     pred_raw <- stats::predict(mod_obj, newdata = df_x_pred)
   }
   df_eval[[col_name]] <- factor(
-    ifelse(as.character(pred_raw) %in% c("TP", "TRUE_POSITIVE"), "TP", "FP"),
-    levels = c("TP", "FP")
+    ifelse(
+      as.character(pred_raw) %in% c("Homologo_Valido", "Ortologo_Valido", "TRUE_POSITIVE", "TP"),
+      "Homologo_Valido",
+      "Hit_Espurio"
+    ),
+    levels = c("Homologo_Valido", "Hit_Espurio")
   )
   modelos_votantes <- c(modelos_votantes, col_name)
   cat(sprintf("   [Voto ML] Evaluado %s\n", col_name))
@@ -286,8 +288,8 @@ for (y_var in top2_youden_vars) {
   col_name <- paste0("Pred_Youden_", y_var)
   umbral_y <- youden_thresholds[[y_var]]
   df_eval[[col_name]] <- factor(
-    ifelse(df_eval[[y_var]] >= umbral_y, "TP", "FP"),
-    levels = c("TP", "FP")
+    ifelse(df_eval[[y_var]] >= umbral_y, "Homologo_Valido", "Hit_Espurio"),
+    levels = c("Homologo_Valido", "Hit_Espurio")
   )
   modelos_votantes <- c(modelos_votantes, col_name)
   cat(sprintf("   [Voto Youden] Evaluado %s (umbral >= %.2f)\n", y_var, umbral_y))
@@ -324,24 +326,27 @@ print(table(df_consenso$Veredicto_Consenso))
 if ("Validacion_Espacial" %in% colnames(df_consenso) &&
     length(unique(stats::na.omit(df_consenso$Validacion_Espacial))) >= 2L) {
   cat("\n   [Validación] Detectada columna 'Validacion_Espacial'. Calculando métricas de clasificación...\n")
-  obs_gt <- ifelse(df_consenso$Validacion_Espacial %in% c("TRUE_POSITIVE", "TP"), "TP", "FP")
+  obs_gt <- ifelse(
+    df_consenso$Validacion_Espacial %in% c("Homologo_Valido", "Ortologo_Valido", "TRUE_POSITIVE", "TP"),
+    "Homologo_Valido",
+    "Hit_Espurio"
+  )
   transfer_rows <- list()
 
   for (col_v in modelos_votantes) {
     transfer_rows[[col_v]] <- compute_classification_metrics(
       pred = df_consenso[[col_v]],
       obs = obs_gt,
-      positive_class = "TP",
+      positive_class = "Homologo_Valido",
       model_name = col_v
     )
   }
-  pred_cons_bin <- ifelse(df_consenso$Veredicto_Consenso == "Homologo_Valido", "TP", "FP")
   transfer_rows[["Consenso_7_Modelos"]] <- compute_classification_metrics(
-    pred = pred_cons_bin,
+    pred = df_consenso$Veredicto_Consenso,
     obs = obs_gt,
-    positive_class = "TP",
+    positive_class = "Homologo_Valido",
     model_name = "Consenso_7_Modelos",
-    score = df_consenso$Votos_TP
+    score = df_consenso$Votos_Homologo / length(modelos_votantes)
   )
   df_transfer <- dplyr::bind_rows(transfer_rows) %>% dplyr::arrange(dplyr::desc(ROC_AUC), dplyr::desc(F1_Score))
   utils::write.table(
@@ -352,7 +357,7 @@ if ("Validacion_Espacial" %in% colnames(df_consenso) &&
   cat("   -> Métricas de clasificación exportadas en: transferability_benchmark.tsv\n")
 }
 
-# 4. Control de fragmentación y extracción de la matriz CNV
+# 4. Control de cobertura y extracción de la matriz CNV
 cat("[4/8] Ejecutando control de cobertura y extracción de matriz CNV...\n")
 res_cnv <- extract_cnv_matrix(
   df = df_consenso,
@@ -371,27 +376,28 @@ cat(sprintf("   -> Copias génicas funcionales        : %d\n", nrow(df_funcional
 cat("   -> Desglose de clasificación de copias:\n")
 print(table(df_cnv_anotado$Clasificacion_Copia))
 
-# 5. Calibración empírica del umbral --cov_threshold (30% a 80%) y concordancia CNV por ortogrupo
-cat("[5/8] Evaluando sensibilidad del umbral --cov_threshold (30% a 80%) y concordancia por ortogrupo...\n")
+# 5. Calibración empírica del umbral --cov_threshold (30% a 95%) y concordancia CNV por ortogrupo
+cat("[5/8] Evaluando sensibilidad del umbral --cov_threshold (30% a 95%) y concordancia por ortogrupo...\n")
 true_cnv_df <- if (!is.null(opt$true_cnv) && nzchar(opt$true_cnv)) {
   utils::read.delim(opt$true_cnv, sep = "\t", header = TRUE, stringsAsFactors = FALSE)
 } else {
   NULL
 }
 
+has_cnv_gt <- !is.null(true_cnv_df) || ("Validacion_Espacial" %in% colnames(df_consenso) &&
+  length(unique(stats::na.omit(df_consenso$Validacion_Espacial))) >= 1L)
+
 df_sens <- evaluate_cnv_threshold_sensitivity(
   df_consenso = df_consenso,
-  thresholds = seq(30, 80, by = 5),
+  thresholds = seq(30, 95, by = 5),
   sample_col = "Sample",
   locus_col = "Locus_Ortogrupo",
   verdict_col = "Veredicto_Consenso",
-  true_cnv_df = true_cnv_df
+  true_cnv_df = true_cnv_df,
+  include_unfiltered = has_cnv_gt
 )
 file_sens_tsv <- file.path(opt$out_dir, "cnv_threshold_sensitivity.tsv")
 utils::write.table(df_sens, file = file_sens_tsv, sep = "\t", row.names = FALSE, quote = FALSE)
-
-has_cnv_gt <- !is.null(true_cnv_df) || ("Validacion_Espacial" %in% colnames(df_consenso) &&
-  length(unique(stats::na.omit(df_consenso$Validacion_Espacial))) >= 1L)
 
 file_conc_tsv <- ""
 if (has_cnv_gt) {

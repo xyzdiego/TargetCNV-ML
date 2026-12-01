@@ -1,7 +1,8 @@
 #!/usr/bin/env Rscript
 
-# Módulo 02: Diagnóstico de colinealidad, entrenamiento supervisado con validación
-# cruzada determinista, optimización de umbrales de Youden y explicabilidad KernelSHAP
+# Entrenamiento supervisado con validación cruzada agrupada por ortogrupo (OG_ID),
+# evaluación estrictamente fuera de muestra (OOF) de Youden, heurístico, 18 clasificadores,
+# Stacking GLM simétrico y Consenso de 7 Modelos, más explicabilidad KernelSHAP.
 
 t_start <- Sys.time()
 
@@ -39,28 +40,28 @@ option_list <- list(
     c("-m", "--out_models"),
     type = "character",
     default = file.path(project_root, "models"),
-    help = "Directorio de destino para guardar los modelos serializados (.rds) [Por defecto: models/]",
+    help = "Directorio de destino para los modelos serializados (.rds) [Por defecto: models/]",
     metavar = "DIR"
   ),
   make_option(
     c("-k", "--cv_folds"),
     type = "integer",
     default = 5L,
-    help = "Número de particiones (folds) para validación cruzada k-fold [Por defecto: 5]",
+    help = "Número de pliegues (folds) para validación cruzada agrupada por OG_ID [Por defecto: 5]",
     metavar = "INT"
   ),
   make_option(
     c("-s", "--sampling"),
     type = "character",
     default = "down",
-    help = "Estrategia de balanceo de clases: 'down', 'up' o 'none' [Por defecto: down]",
+    help = "Remuestreo interno por pliegue para el escenario balanceado: 'down', 'up' o 'none' [Por defecto: down]",
     metavar = "STR"
   ),
   make_option(
     c("--seed"),
     type = "integer",
     default = 1234L,
-    help = "Semilla maestra para particiones y semillas explícitas de caret [Por defecto: 1234]",
+    help = "Semilla maestra para particiones agrupadas y semillas de caret [Por defecto: 1234]",
     metavar = "INT"
   ),
   make_option(
@@ -104,7 +105,7 @@ option_list <- list(
     c("--clean_models"),
     action = "store_true",
     default = FALSE,
-    help = "Eliminar archivos .rds/.tsv previos en --out_models antes de escribir la corrida actual [Por defecto: FALSE]"
+    help = "Eliminar archivos .rds/.tsv previos en --out_models antes de guardar la corrida actual [Por defecto: FALSE]"
   ),
   make_option(
     c("--render_report"),
@@ -137,7 +138,7 @@ option_list <- list(
 opt_parser <- OptionParser(
   usage = "Uso: %prog [opciones]",
   option_list = option_list,
-  description = "Evalúa colinealidad de Spearman, optimiza cortes univariados de Youden y el ensamble heurístico, entrena los clasificadores supervisados con semillas deterministas en validación cruzada y compila el reporte HTML."
+  description = "Evalúa colinealidad de Spearman, ejecuta validación cruzada agrupada por ortogrupo (OG_ID), compara todos los métodos estrictamente fuera de muestra (OOF) y compila el reporte HTML."
 )
 
 opt <- parse_args(opt_parser)
@@ -166,7 +167,7 @@ if (is.na(opt$cores) || opt$cores < 1L) {
   stop("[ERROR] --cores debe ser un entero >= 1.", call. = FALSE)
 }
 
-cat("[02_train_models] Entrenamiento supervisado y validación cruzada\n")
+cat("[02_train_models] Entrenamiento supervisado con CV agrupada por OG_ID\n")
 cat(sprintf("  datos: %s | salida: %s\n", opt$data, opt$out_models))
 cat(sprintf("  cv_folds: %d | sampling: %s | seed: %d | cores: %d\n",
             opt$cv_folds, opt$sampling, opt$seed, opt$cores))
@@ -175,7 +176,7 @@ cat(sprintf("  esquema: %s | stacking: %s | reporte: %s\n",
             if (opt$train_stacking) "sí" else "no",
             if (opt$render_report) opt$report_file else "omitido"))
 
-# 1. Carga y verificación de datos preparados
+# 1. Carga de datos preparados conservando metadatos de ortogrupo alineados fila a fila
 cat("[1/8] Cargando datos preparados...\n")
 if (grepl("\\.rds$", opt$data, ignore.case = TRUE)) {
   datos_raw <- readRDS(opt$data)
@@ -194,30 +195,82 @@ if (length(columnas_faltantes) > 0) {
   ), call. = FALSE)
 }
 
-df_ml <- datos_raw %>%
+df_base <- datos_raw %>%
   dplyr::filter(!is.na(Validacion_Espacial)) %>%
   dplyr::mutate(
     Clase = factor(
-      dplyr::if_else(Validacion_Espacial %in% c("TRUE_POSITIVE", "TP"), "TP", "FP"),
-      levels = c("TP", "FP")
+      dplyr::if_else(
+        Validacion_Espacial %in% c("Homologo_Valido", "Ortologo_Valido", "TRUE_POSITIVE", "TP"),
+        "Homologo_Valido",
+        "Hit_Espurio"
+      ),
+      levels = c("Homologo_Valido", "Hit_Espurio")
     ),
+    Validacion_Espacial = as.character(Clase),
+    Sample = if ("sample_name" %in% colnames(.)) as.character(sample_name) else "Sample_1",
+    Locus_Ortogrupo = if ("locus" %in% colnames(.)) {
+      dplyr::coalesce(as.character(locus), if ("OG_Limpio" %in% colnames(.)) as.character(OG_Limpio) else NA_character_)
+    } else if ("OG_Limpio" %in% colnames(.)) {
+      as.character(OG_Limpio)
+    } else if ("ref_name" %in% colnames(.)) {
+      as.character(ref_name)
+    } else {
+      paste0("OG_", seq_len(dplyr::n()))
+    },
+    OG_Grupo = if ("OG_Limpio" %in% colnames(.)) {
+      dplyr::coalesce(as.character(OG_Limpio), Locus_Ortogrupo)
+    } else {
+      Locus_Ortogrupo
+    },
     dplyr::across(dplyr::all_of(predictores), ~ as.numeric(as.character(.x)))
-  ) %>%
-  dplyr::select(Clase, dplyr::all_of(predictores)) %>%
-  stats::na.omit() %>%
-  as.data.frame()
+  )
 
-cat(sprintf("   -> Secuencias válidas: %d (TP = %d, FP = %d)\n",
-            nrow(df_ml), sum(df_ml$Clase == "TP"), sum(df_ml$Clase == "FP")))
+keep_ok <- stats::complete.cases(df_base[, c("Clase", predictores), drop = FALSE])
+df_base <- as.data.frame(df_base[keep_ok, , drop = FALSE])
+df_ml   <- df_base[, c("Clase", predictores), drop = FALSE]
+og_groups <- as.character(df_base$OG_Grupo)
+
+cat(sprintf(
+  "   -> Secuencias válidas: %d (Homologo_Valido = %d, Hit_Espurio = %d) en %d ortogrupos únicos\n",
+  nrow(df_ml),
+  sum(df_ml$Clase == "Homologo_Valido"),
+  sum(df_ml$Clase == "Hit_Espurio"),
+  length(unique(og_groups))
+))
 
 if (min(table(df_ml$Clase)) < opt$cv_folds) {
   stop(sprintf(
-    "[ERROR] La clase minoritaria tiene %d muestras (< %d folds). Se requieren suficientes registros TP y FP.\n",
+    "[ERROR] La clase minoritaria tiene %d muestras (< %d folds). Se requieren suficientes registros de ambas clases.\n",
     min(table(df_ml$Clase)), opt$cv_folds
   ), call. = FALSE)
 }
 
-# 2. Test de colinealidad por rangos de Spearman entre predictores continuos
+# Partición compartida de validación cruzada agrupada por OG_ID (sin fugas inter-pliegue)
+cv_grouping_mode <- "grouped_OG_ID"
+if (length(unique(og_groups)) >= opt$cv_folds) {
+  shared_folds <- create_grouped_cv_folds(
+    groups = og_groups,
+    y = df_ml$Clase,
+    k = opt$cv_folds,
+    seed = opt$seed
+  )
+  max_og_overlap <- max(vapply(seq_along(shared_folds$index), function(f) {
+    length(intersect(og_groups[shared_folds$index[[f]]], og_groups[shared_folds$indexOut[[f]]]))
+  }, integer(1)))
+  cat(sprintf(
+    "   -> Partición CV agrupada por OG_ID (%d folds): solapamiento máximo de OGs entre train y validación = %d\n",
+    opt$cv_folds, max_og_overlap
+  ))
+} else {
+  cv_grouping_mode <- "stratified_row_fallback"
+  shared_folds <- withr::with_seed(as.integer(opt$seed), {
+    idx_in <- caret::createFolds(df_ml$Clase, k = opt$cv_folds, list = TRUE, returnTrain = TRUE)
+    list(index = idx_in, indexOut = lapply(idx_in, function(ii) setdiff(seq_len(nrow(df_ml)), ii)))
+  })
+  cat(sprintf("   -> [AVISO] Menos de %d OGs únicos; usando partición estratificada por fila.\n", opt$cv_folds))
+}
+
+# 2. Colinealidad de Spearman entre predictores continuos
 cat("[2/8] Evaluando colinealidad de Spearman entre predictores...\n")
 spearman_res <- compute_spearman_collinearity(df_ml, metric_cols = predictores)
 print(
@@ -229,36 +282,50 @@ print(
   row.names = FALSE
 )
 
-# 3. Evaluación de cortes univariados óptimos de Youden
-cat("[3/8] Calculando umbrales univariados óptimos de Youden...\n")
+# 3. Umbrales univariados de Youden y heurístico ponderado:
+#    - Evaluación comparativa estrictamente fuera de muestra (OOF) sobre shared_folds
+#    - Ajuste final sobre toda la muestra donante únicamente para artefactos de inferencia
+cat("[3/8] Evaluando Youden univariado y heurístico ponderado estrictamente fuera de muestra (OOF)...\n")
+yh_oof <- evaluate_youden_and_heuristic_oof(
+  df = df_ml,
+  response_col = "Clase",
+  metric_cols = metricas_base,
+  index = shared_folds$index,
+  indexOut = shared_folds$indexOut,
+  positive_class = "Homologo_Valido"
+)
+
+cat("[4/8] Ajustando umbrales de producción (Youden y heurístico) sobre la especie donante...\n")
 youden_eval <- evaluate_youden_predictors(
   df = df_ml,
   response_col = "Clase",
   metric_cols = metricas_base,
-  positive_class = "TP"
+  positive_class = "Homologo_Valido"
 )
-cat("   -> Umbrales optimizados:\n")
+cat("   -> Umbrales operativos de Youden:\n")
 print(round(youden_eval$thresholds, 2))
 
-# 4. Optimización del ensamble heurístico ponderado
-cat("[4/8] Optimizando ensamble heurístico de votación ponderada...\n")
 heuristic_res <- optimize_weighted_heuristic(
   df_votes = youden_eval$binary_votes,
   response = df_ml$Clase,
   metric_cols = metricas_base,
-  positive_class = "TP"
+  positive_class = "Homologo_Valido"
 )
 heuristic_obj <- list(
   weights = heuristic_res$weights,
   global_threshold = heuristic_res$global_threshold,
   thresholds = youden_eval$thresholds,
-  best_auc = heuristic_res$best_auc
+  best_auc = yh_oof$heuristic_benchmark$ROC_AUC[1],
+  insample_auc = heuristic_res$best_auc
 )
 cat("   -> Pesos heurísticos optimizados:\n")
 print(heuristic_res$weights)
-cat(sprintf("   -> Umbral global: %.2f | AUC: %.4f\n", heuristic_res$global_threshold, heuristic_res$best_auc))
+cat(sprintf(
+  "   -> Umbral global: %.2f | OOF ROC-AUC: %.4f (in-sample producción: %.4f)\n",
+  heuristic_res$global_threshold, yh_oof$heuristic_benchmark$ROC_AUC[1], heuristic_res$best_auc
+))
 
-# Configuración de clúster paralelo PSOCK (independiente de la semilla determinista por fold)
+# Clúster paralelo PSOCK (las semillas explícitas garantizan reproducibilidad)
 cl <- NULL
 if (opt$cores > 1L) {
   suppressPackageStartupMessages(library(doParallel))
@@ -270,145 +337,355 @@ model_specs <- get_model_specs(n_obs = nrow(df_ml), extended = opt$extended_tour
 x_train <- as.data.frame(df_ml[, predictores, drop = FALSE])
 y_train <- df_ml$Clase
 
+extract_oof_predictions <- function(mod_fit, n_obs) {
+  pred_cv <- mod_fit$pred
+  if (is.null(pred_cv) || nrow(pred_cv) == 0L || !"rowIndex" %in% colnames(pred_cv)) {
+    return(NULL)
+  }
+  pred_ord <- pred_cv[order(pred_cv$rowIndex), , drop = FALSE]
+  if (any(duplicated(pred_ord$rowIndex))) {
+    # En CV sin repeticiones cada rowIndex es único; por seguridad promediamos si hubiera repeticiones
+    pos_col <- intersect(c("Homologo_Valido", "TP"), colnames(pred_ord))[1]
+    agg <- pred_ord %>%
+      dplyr::group_by(rowIndex) %>%
+      dplyr::summarise(
+        prob_pos = mean(as.numeric(.data[[pos_col]]), na.rm = TRUE),
+        .groups = "drop"
+      ) %>%
+      dplyr::arrange(rowIndex)
+    out_vec <- rep(NA_character_, n_obs)
+    out_vec[agg$rowIndex] <- ifelse(agg$prob_pos >= 0.5, "Homologo_Valido", "Hit_Espurio")
+    return(out_vec)
+  }
+  out_vec <- rep(NA_character_, n_obs)
+  out_vec[pred_ord$rowIndex] <- as.character(pred_ord$pred)
+  out_vec
+}
+
+build_oof_consensus_result <- function(mods_list, ml_voter_names, oof_yh_votes, df_meta, min_votes = 4L) {
+  df_c <- df_meta
+  vote_cols <- character()
+
+  for (vn in ml_voter_names) {
+    if (vn %in% names(mods_list)) {
+      oof_v <- extract_oof_predictions(mods_list[[vn]], n_obs = nrow(df_meta))
+      if (!is.null(oof_v) && !any(is.na(oof_v))) {
+        col_v <- paste0("Voto_", vn)
+        df_c[[col_v]] <- oof_v
+        vote_cols <- c(vote_cols, col_v)
+      }
+    }
+  }
+
+  for (yn in c("Youden_pct_recovered", "Youden_pct_identity", "Weighted_Heuristic")) {
+    if (yn %in% colnames(oof_yh_votes)) {
+      col_v <- paste0("Voto_", yn)
+      df_c[[col_v]] <- as.character(oof_yh_votes[[yn]])
+      vote_cols <- c(vote_cols, col_v)
+    }
+  }
+
+  if (length(vote_cols) < 5L) {
+    return(NULL)
+  }
+
+  eff_min <- min(as.integer(min_votes), length(vote_cols))
+  df_c <- consolidar_consenso(df_c, model_cols = vote_cols, min_votes = eff_min)
+  pred_cons <- factor(df_c$Veredicto_Consenso, levels = c("Homologo_Valido", "Hit_Espurio"))
+  obs_cons  <- factor(df_c$Clase, levels = c("Homologo_Valido", "Hit_Espurio"))
+
+  row_c <- compute_classification_metrics(
+    pred = pred_cons,
+    obs = obs_cons,
+    score = df_c$Votos_Homologo / length(vote_cols),
+    positive_class = "Homologo_Valido",
+    model_name = "Consenso_7_Modelos"
+  )
+  cm_c <- table(Prediccion = pred_cons, Referencia = obs_cons)
+
+  list(df_consensus = df_c, benchmark_row = row_c, cm = cm_c, vote_cols = vote_cols)
+}
+
+fit_model_spec <- function(spec, x_df, y_vec, ctrl_obj, grp_vec, seed_val) {
+  pre_proc <- if (is.null(spec$no_scale) || !spec$no_scale) c("center", "scale") else NULL
+  det_ctrl <- build_deterministic_cv_control(
+    base_ctrl = ctrl_obj,
+    x = x_df,
+    y = y_vec,
+    method = spec$method,
+    tuneGrid = spec$tuneGrid,
+    tuneLength = spec$tuneLength,
+    preProcess = pre_proc,
+    seed = seed_val,
+    groups = grp_vec
+  )
+
+  args_train <- list(
+    x = x_df,
+    y = y_vec,
+    method = spec$method,
+    trControl = det_ctrl$trControl,
+    tuneGrid = det_ctrl$tuneGrid,
+    metric = "ROC"
+  )
+  if (!is.null(pre_proc))          args_train$preProcess   <- pre_proc
+  if (!is.null(spec$trace))        args_train$trace        <- spec$trace
+  if (!is.null(spec$MaxNWts))      args_train$MaxNWts      <- spec$MaxNWts
+  if (!is.null(spec$verbose))      args_train$verbose      <- spec$verbose
+  if (!is.null(spec$nthread))      args_train$nthread      <- spec$nthread
+  if (!is.null(spec$maxit))        args_train$maxit        <- spec$maxit
+  if (!is.null(spec$numepochs))    args_train$numepochs    <- spec$numepochs
+  if (!is.null(spec$batchsize))    args_train$batchsize    <- spec$batchsize
+  if (!is.null(spec$learningrate)) args_train$learningrate <- spec$learningrate
+  if (!is.null(spec$momentum))     args_train$momentum     <- spec$momentum
+
+  err_msg <- NULL
+  mod_fit <- NULL
+  invisible(utils::capture.output({
+    mod_fit <- tryCatch({
+      withr::with_seed(as.integer(seed_val), {
+        suppressWarnings(suppressMessages(do.call(caret::train, args_train)))
+      })
+    }, error = function(e) {
+      err_msg <<- e$message
+      NULL
+    })
+  }, type = "output"))
+
+  list(model = mod_fit, error = err_msg)
+}
+
 train_tournament <- function(control_obj, scenario_label) {
   mods <- list()
   rows <- list()
   cms  <- list()
-  shared_index    <- NULL
-  shared_indexOut <- NULL
 
   for (mod_name in names(model_specs)) {
     spec <- model_specs[[mod_name]]
     cat(sprintf("   [%s] Entrenando: %-25s ... ", scenario_label, mod_name))
 
-    pre_proc <- if (is.null(spec$no_scale) || !spec$no_scale) c("center", "scale") else NULL
-    det_ctrl <- build_deterministic_cv_control(
-      base_ctrl = control_obj,
-      x = x_train,
-      y = y_train,
-      method = spec$method,
-      tuneGrid = spec$tuneGrid,
-      tuneLength = spec$tuneLength,
-      preProcess = pre_proc,
-      seed = opt$seed
+    fit_res <- fit_model_spec(
+      spec = spec,
+      x_df = x_train,
+      y_vec = y_train,
+      ctrl_obj = control_obj,
+      grp_vec = og_groups,
+      seed_val = opt$seed
     )
-    if (is.null(shared_index)) {
-      shared_index    <- det_ctrl$trControl$index
-      shared_indexOut <- det_ctrl$trControl$indexOut
-    }
+    mod_fit <- fit_res$model
 
-    args_train <- list(
-      x = x_train,
-      y = y_train,
-      method = spec$method,
-      trControl = det_ctrl$trControl,
-      tuneGrid = det_ctrl$tuneGrid,
-      metric = "ROC"
-    )
-    if (!is.null(pre_proc))         args_train$preProcess <- pre_proc
-    if (!is.null(spec$trace))       args_train$trace      <- spec$trace
-    if (!is.null(spec$MaxNWts))     args_train$MaxNWts    <- spec$MaxNWts
-    if (!is.null(spec$verbose))     args_train$verbose    <- spec$verbose
-    if (!is.null(spec$nthread))     args_train$nthread    <- spec$nthread
-
-    set.seed(opt$seed)
-    err_msg <- NULL
-    mod_fit <- NULL
-    invisible(utils::capture.output({
-      mod_fit <- tryCatch({
-        suppressWarnings(suppressMessages(do.call(caret::train, args_train)))
-      }, error = function(e) {
-        err_msg <<- e$message
-        NULL
-      })
-    }, type = "output"))
-
-    if (is.null(mod_fit) && !is.null(err_msg)) {
-      cat(sprintf("[OMITIDO: %s]\n", err_msg))
+    if (is.null(mod_fit) && !is.null(fit_res$error)) {
+      cat(sprintf("[OMITIDO: %s]\n", fit_res$error))
     }
 
     if (!is.null(mod_fit)) {
       mods[[mod_name]] <- mod_fit
       pred_cv <- mod_fit$pred
       if (!is.null(pred_cv) && nrow(pred_cv) > 0) {
-        score_tp <- if ("TP" %in% colnames(pred_cv)) pred_cv$TP else NULL
+        score_pos <- if ("Homologo_Valido" %in% colnames(pred_cv)) pred_cv$Homologo_Valido else NULL
         rows[[mod_name]] <- compute_classification_metrics(
           pred = pred_cv$pred,
           obs = pred_cv$obs,
-          score = score_tp,
-          positive_class = "TP",
+          score = score_pos,
+          positive_class = "Homologo_Valido",
           model_name = mod_name
         )
         cms[[mod_name]] <- table(
-          Prediccion = factor(pred_cv$pred, levels = c("TP", "FP")),
-          Referencia = factor(pred_cv$obs,  levels = c("TP", "FP"))
+          Prediccion = factor(pred_cv$pred, levels = c("Homologo_Valido", "Hit_Espurio")),
+          Referencia = factor(pred_cv$obs,  levels = c("Homologo_Valido", "Hit_Espurio"))
         )
       }
       cat("OK\n")
     }
   }
 
-  # Meta-modelo GLM Stacking con predicciones fuera de muestra alineadas y semillas explícitas
+  # Meta-modelo GLM Stacking con selección de top-2 en CV anidada agrupada por OG_ID
+  # (el pliegue externo de validación nunca interviene en la selección del par ni en el meta-ajuste)
   if (opt$train_stacking && length(mods) >= 2L && requireNamespace("caretEnsemble", quietly = TRUE)) {
     cat(sprintf("   [%s] Entrenando: %-25s ... ", scenario_label, "Ensamble_Stacking"))
     tryCatch({
-      bench_tmp  <- dplyr::bind_rows(rows) %>% dplyr::arrange(dplyr::desc(ROC_AUC), dplyr::desc(F1_Score))
+      cand_names   <- names(mods)
+      nested_probs <- rep(NA_real_, nrow(x_train))
+      nested_pairs <- character(length(shared_folds$index))
+
+      for (f in seq_along(shared_folds$index)) {
+        tr_idx  <- shared_folds$index[[f]]
+        va_idx  <- shared_folds$indexOut[[f]]
+        x_tr_f  <- x_train[tr_idx, , drop = FALSE]
+        y_tr_f  <- y_train[tr_idx]
+        og_tr_f <- og_groups[tr_idx]
+        x_va_f  <- x_train[va_idx, , drop = FALSE]
+
+        min_cls_f <- min(table(y_tr_f))
+        k_inner   <- max(2L, min(max(3L, opt$cv_folds - 1L), as.integer(min_cls_f)))
+        seed_f    <- as.integer(opt$seed) + as.integer(f) * 100L
+
+        if (length(unique(og_tr_f)) >= k_inner) {
+          inner_folds <- create_grouped_cv_folds(groups = og_tr_f, y = y_tr_f, k = k_inner, seed = seed_f)
+        } else {
+          inner_folds <- withr::with_seed(seed_f, {
+            idx_in <- caret::createFolds(y_tr_f, k = k_inner, list = TRUE, returnTrain = TRUE)
+            list(index = idx_in, indexOut = lapply(idx_in, function(ii) setdiff(seq_along(y_tr_f), ii)))
+          })
+        }
+
+        inner_ctrl <- caret::trainControl(
+          method = "cv",
+          number = k_inner,
+          index = inner_folds$index,
+          indexOut = inner_folds$indexOut,
+          classProbs = TRUE,
+          summaryFunction = caret::twoClassSummary,
+          allowParallel = (opt$cores > 1L),
+          savePredictions = "final",
+          sampling = control_obj$sampling
+        )
+
+        inner_mods <- list()
+        inner_rows <- list()
+        for (cn in cand_names) {
+          fr_in <- fit_model_spec(
+            spec = model_specs[[cn]],
+            x_df = x_tr_f,
+            y_vec = y_tr_f,
+            ctrl_obj = inner_ctrl,
+            grp_vec = og_tr_f,
+            seed_val = seed_f
+          )
+          if (!is.null(fr_in$model) && !is.null(fr_in$model$pred) && nrow(fr_in$model$pred) > 0L) {
+            p_in <- fr_in$model$pred
+            sc_in <- if ("Homologo_Valido" %in% colnames(p_in)) p_in$Homologo_Valido else NULL
+            if (!is.null(sc_in) && all(is.finite(sc_in)) && stats::sd(sc_in) > 1e-6) {
+              inner_mods[[cn]] <- fr_in$model
+              inner_rows[[cn]] <- compute_classification_metrics(
+                pred = p_in$pred,
+                obs = p_in$obs,
+                score = sc_in,
+                positive_class = "Homologo_Valido",
+                model_name = cn
+              )
+            }
+          }
+        }
+
+        if (length(inner_mods) >= 2L) {
+          inner_rank <- dplyr::bind_rows(inner_rows) %>%
+            dplyr::arrange(dplyr::desc(ROC_AUC), dplyr::desc(F1_Score))
+          top2_f <- utils::head(inner_rank$Modelo, 2L)
+          nested_pairs[f] <- paste(top2_f, collapse = " + ")
+
+          lista_top_f <- inner_mods[top2_f]
+          names(lista_top_f) <- make.names(top2_f)
+          class(lista_top_f) <- c("caretList", "list")
+
+          stack_ctrl_f <- caret::trainControl(
+            method = "cv",
+            number = k_inner,
+            index = inner_folds$index,
+            indexOut = inner_folds$indexOut,
+            savePredictions = "final",
+            classProbs = TRUE,
+            allowParallel = FALSE,
+            summaryFunction = caret::twoClassSummary,
+            sampling = control_obj$sampling
+          )
+          dummy_f <- as.data.frame(matrix(0.5, nrow = nrow(x_tr_f), ncol = length(top2_f)))
+          colnames(dummy_f) <- names(lista_top_f)
+          det_st_f <- build_deterministic_cv_control(
+            base_ctrl = stack_ctrl_f,
+            x = dummy_f,
+            y = y_tr_f,
+            method = "glm",
+            tuneLength = 1L,
+            seed = seed_f,
+            groups = og_tr_f
+          )
+          ens_f <- withr::with_seed(seed_f, {
+            suppressWarnings(suppressMessages(
+              caretEnsemble::caretStack(
+                lista_top_f,
+                method = "glm",
+                metric = "ROC",
+                trControl = det_st_f$trControl
+              )
+            ))
+          })
+          nested_probs[va_idx] <- predict_stacking_probs(ens_f, newdata = x_va_f)
+        }
+      }
+
+      # Ajuste de producción sobre todos los pliegues externos para inferencia/transferencia
+      valid_outer <- vapply(names(mods), function(mn) {
+        pm <- mods[[mn]]$pred
+        !is.null(pm) && "Homologo_Valido" %in% colnames(pm) &&
+          all(is.finite(pm$Homologo_Valido)) && stats::sd(pm$Homologo_Valido) > 1e-6
+      }, logical(1))
+      bench_tmp  <- dplyr::bind_rows(rows[names(mods)[valid_outer]]) %>%
+        dplyr::arrange(dplyr::desc(ROC_AUC), dplyr::desc(F1_Score))
       top2_names <- utils::head(bench_tmp$Modelo, 2L)
       lista_top  <- mods[top2_names]
+      names(lista_top) <- make.names(top2_names)
       class(lista_top) <- c("caretList", "list")
 
       stack_base_ctrl <- caret::trainControl(
         method = "cv",
         number = opt$cv_folds,
-        index = shared_index,
-        indexOut = shared_indexOut,
+        index = shared_folds$index,
+        indexOut = shared_folds$indexOut,
         savePredictions = "final",
         classProbs = TRUE,
-        allowParallel = (opt$cores > 1L),
-        summaryFunction = caret::twoClassSummary
+        allowParallel = FALSE,
+        summaryFunction = caret::twoClassSummary,
+        sampling = control_obj$sampling
       )
       dummy_meta_x <- as.data.frame(matrix(0.5, nrow = nrow(x_train), ncol = length(top2_names)))
-      colnames(dummy_meta_x) <- top2_names
+      colnames(dummy_meta_x) <- names(lista_top)
       det_stack <- build_deterministic_cv_control(
         base_ctrl = stack_base_ctrl,
         x = dummy_meta_x,
         y = y_train,
         method = "glm",
         tuneLength = 1L,
-        seed = opt$seed
+        seed = opt$seed,
+        groups = og_groups
       )
 
-      set.seed(opt$seed)
-      ens_stack <- suppressWarnings(suppressMessages(
-        caretEnsemble::caretStack(
-          lista_top,
-          method = "glm",
-          metric = "ROC",
-          trControl = det_stack$trControl
-        )
-      ))
+      ens_stack <- withr::with_seed(as.integer(opt$seed), {
+        suppressWarnings(suppressMessages(
+          caretEnsemble::caretStack(
+            lista_top,
+            method = "glm",
+            metric = "ROC",
+            trControl = det_stack$trControl
+          )
+        ))
+      })
+      attr(ens_stack, "nested_cv_pairs")  <- nested_pairs
+      attr(ens_stack, "nested_oof_probs") <- nested_probs
       mods[["Ensamble_Stacking"]] <- ens_stack
 
-      probs_stack <- predict_stacking_probs(ens_stack, newdata = x_train)
-      preds_stack <- factor(ifelse(probs_stack >= 0.5, "TP", "FP"), levels = c("TP", "FP"))
-      rows[["Ensamble_Stacking"]] <- compute_classification_metrics(
-        pred = preds_stack,
-        obs = y_train,
-        score = probs_stack,
-        positive_class = "TP",
-        model_name = "Ensamble_Stacking"
-      )
-      cms[["Ensamble_Stacking"]] <- table(Prediccion = preds_stack, Referencia = y_train)
-      oof_pred <- ens_stack$ens_model$pred
-      oof_auc <- if (!is.null(oof_pred) && "TP" %in% colnames(oof_pred)) {
-        compute_classification_metrics(
-          pred = oof_pred$pred, obs = oof_pred$obs, score = oof_pred$TP,
-          positive_class = "TP", model_name = "Ensamble_Stacking_OOF"
-        )$ROC_AUC
+      if (all(is.finite(nested_probs))) {
+        nested_cls <- factor(
+          ifelse(nested_probs >= 0.5, "Homologo_Valido", "Hit_Espurio"),
+          levels = c("Homologo_Valido", "Hit_Espurio")
+        )
+        rows[["Ensamble_Stacking"]] <- compute_classification_metrics(
+          pred = nested_cls,
+          obs = y_train,
+          score = nested_probs,
+          positive_class = "Homologo_Valido",
+          model_name = "Ensamble_Stacking"
+        )
+        cms[["Ensamble_Stacking"]] <- table(Prediccion = nested_cls, Referencia = y_train)
+        oof_auc <- rows[["Ensamble_Stacking"]]$ROC_AUC[1]
+        cat(sprintf(
+          "OK (prod: %s | Nested-CV OOF ROC-AUC: %.3f)\n",
+          paste(top2_names, collapse = " + "), oof_auc
+        ))
+        cat(sprintf("      -> Pares seleccionados por pliegue externo: %s\n", paste(nested_pairs, collapse = " | ")))
       } else {
-        NA_real_
+        stop("La evaluación anidada de caretStack produjo probabilidades no finitas.")
       }
-      cat(sprintf("OK (%s | OOF ROC-AUC: %.3f)\n", paste(top2_names, collapse = " + "), oof_auc))
     }, error = function(e) {
       cat(sprintf("[OMITIDO: %s]\n", e$message))
     })
@@ -417,11 +694,13 @@ train_tournament <- function(control_obj, scenario_label) {
   list(models = mods, benchmark = dplyr::bind_rows(rows), cms = cms)
 }
 
-# 5A. Escenario Desbalanceado (distribución natural de clases)
+# 5A. Escenario Desbalanceado (distribución natural de clases sobre shared_folds)
 cat("[5/8] Entrenando clasificadores supervisados (Escenario Desbalanceado)...\n")
 fit_control_unbal <- caret::trainControl(
   method = "cv",
   number = opt$cv_folds,
+  index = shared_folds$index,
+  indexOut = shared_folds$indexOut,
   classProbs = TRUE,
   summaryFunction = caret::twoClassSummary,
   allowParallel = (opt$cores > 1L),
@@ -430,7 +709,7 @@ fit_control_unbal <- caret::trainControl(
 )
 res_unbal <- train_tournament(fit_control_unbal, "Desbalanceado")
 
-# 5B. Escenario Balanceado (submuestreo/sobremuestreo dentro de cada fold de CV)
+# 5B. Escenario Balanceado (remuestreo dentro de cada pliegue sobre los mismos shared_folds)
 cat("[6/8] Entrenando clasificadores supervisados (Escenario Balanceado)...\n")
 if (opt$sampling == "none") {
   warning("[02_train_models.R] Se especificó --sampling none: el escenario balanceado se entrenará sin remuestreo.", call. = FALSE)
@@ -438,6 +717,8 @@ if (opt$sampling == "none") {
 fit_control_bal <- caret::trainControl(
   method = "cv",
   number = opt$cv_folds,
+  index = shared_folds$index,
+  indexOut = shared_folds$indexOut,
   classProbs = TRUE,
   summaryFunction = caret::twoClassSummary,
   allowParallel = (opt$cores > 1L),
@@ -451,37 +732,44 @@ if (opt$cores > 1L && !is.null(cl)) {
   foreach::registerDoSEQ()
 }
 
-# Consolidar tablas de benchmark completas
-df_benchmark_bal   <- dplyr::bind_rows(heuristic_res$benchmark_row, res_bal$benchmark, youden_eval$benchmark)
-df_benchmark_unbal <- dplyr::bind_rows(heuristic_res$benchmark_row, res_unbal$benchmark, youden_eval$benchmark)
+# Selección de votantes ML y evaluación OOF del Consenso de 7 Modelos en la especie donante
+pref_ml <- intersect(c("ElasticNet", "NaiveBayes", "SVM_Polinomial", "Red_Neuronal"), names(res_bal$models))
+if (length(pref_ml) < 4L && nrow(res_bal$benchmark) > 0) {
+  ranked_ml <- res_bal$benchmark %>%
+    dplyr::filter(Modelo != "Ensamble_Stacking") %>%
+    dplyr::arrange(dplyr::desc(ROC_AUC), dplyr::desc(F1_Score)) %>%
+    dplyr::pull(Modelo)
+  pref_ml <- unique(c(pref_ml, ranked_ml))[seq_len(min(4L, length(unique(c(pref_ml, ranked_ml)))))]
+}
+
+oof_cons_bal   <- build_oof_consensus_result(res_bal$models,   pref_ml, yh_oof$oof_votes, df_base, min_votes = 4L)
+oof_cons_unbal <- build_oof_consensus_result(res_unbal$models, pref_ml, yh_oof$oof_votes, df_base, min_votes = 4L)
+
+if (!is.null(oof_cons_bal)) {
+  res_bal$benchmark <- dplyr::bind_rows(res_bal$benchmark, oof_cons_bal$benchmark_row)
+  res_bal$cms[["Consenso_7_Modelos"]] <- oof_cons_bal$cm
+}
+if (!is.null(oof_cons_unbal)) {
+  res_unbal$benchmark <- dplyr::bind_rows(res_unbal$benchmark, oof_cons_unbal$benchmark_row)
+  res_unbal$cms[["Consenso_7_Modelos"]] <- oof_cons_unbal$cm
+}
+
+# Consolidar tablas de benchmark completas (100% OOF bajo el mismo esquema CV agrupado por OG_ID)
+df_benchmark_bal   <- dplyr::bind_rows(yh_oof$heuristic_benchmark, res_bal$benchmark, yh_oof$youden_benchmark)
+df_benchmark_unbal <- dplyr::bind_rows(yh_oof$heuristic_benchmark, res_unbal$benchmark, yh_oof$youden_benchmark)
 df_benchmark_all   <- dplyr::bind_rows(
   dplyr::mutate(df_benchmark_bal,   Escenario = "Balanceado",    .before = 1),
   dplyr::mutate(df_benchmark_unbal, Escenario = "Desbalanceado", .before = 1)
 )
 
-# Gestión de artefactos previos antes de serializar los nuevos resultados
+# Limpieza explícita si se solicita --clean_models; sin fusión silenciosa de modelos antiguos
 if (isTRUE(opt$clean_models)) {
   cat(sprintf("   [--clean_models] Eliminando archivos .rds y .tsv previos en %s...\n", opt$out_models))
   old_files <- list.files(opt$out_models, pattern = "\\.(rds|tsv)$", full.names = TRUE)
   if (length(old_files) > 0) unlink(old_files)
-} else {
-  prev_bal_file <- file.path(opt$out_models, "models_balanced.rds")
-  if (file.exists(prev_bal_file)) {
-    prev_bal <- normalize_model_names(readRDS(prev_bal_file))
-    for (pm in setdiff(names(prev_bal), names(res_bal$models))) {
-      res_bal$models[[pm]] <- prev_bal[[pm]]
-    }
-  }
-  prev_unbal_file <- file.path(opt$out_models, "models_unbalanced.rds")
-  if (file.exists(prev_unbal_file)) {
-    prev_unbal <- normalize_model_names(readRDS(prev_unbal_file))
-    for (pm in setdiff(names(prev_unbal), names(res_unbal$models))) {
-      res_unbal$models[[pm]] <- prev_unbal[[pm]]
-    }
-  }
 }
 
-# Serializar colinealidad de Spearman, umbrales de Youden y modelo heurístico
+# Serializar colinealidad, umbrales de producción y consenso OOF del donante
 saveRDS(spearman_res, file = file.path(opt$out_models, "spearman_collinearity.rds"))
 utils::write.table(
   spearman_res$pairs,
@@ -491,19 +779,36 @@ utils::write.table(
 
 saveRDS(youden_eval$thresholds, file = file.path(opt$out_models, "youden_thresholds.rds"))
 saveRDS(heuristic_obj,          file = file.path(opt$out_models, "heuristic_model.rds"))
+if (!is.null(oof_cons_bal)) {
+  saveRDS(oof_cons_bal$df_consensus, file = file.path(opt$out_models, "donor_oof_consensus.rds"))
+}
 
-# Serializar contenedores de modelos y archivos individuales
+# Serializar contenedores de modelos (siempre sincronizados con esta corrida)
 saveRDS(res_bal$models,   file = file.path(opt$out_models, "models_balanced.rds"))
 saveRDS(res_bal$models,   file = file.path(opt$out_models, "all_trained_models.rds"))
 saveRDS(res_unbal$models, file = file.path(opt$out_models, "models_unbalanced.rds"))
 
+expected_model_files <- character()
 for (mod_name in names(res_bal$models)) {
   safe_fn <- gsub("[^a-z0-9_]", "_", tolower(mod_name))
   safe_fn <- gsub("_+", "_", gsub("^_|_$", "", safe_fn))
-  saveRDS(res_bal$models[[mod_name]], file = file.path(opt$out_models, sprintf("model_%s.rds", safe_fn)))
+  mod_file <- sprintf("model_%s.rds", safe_fn)
+  expected_model_files <- c(expected_model_files, mod_file)
+  saveRDS(res_bal$models[[mod_name]], file = file.path(opt$out_models, mod_file))
+}
+stale_model_files <- setdiff(
+  list.files(opt$out_models, pattern = "^model_.*\\.rds$", full.names = FALSE),
+  expected_model_files
+)
+if (length(stale_model_files) > 0L) {
+  unlink(file.path(opt$out_models, stale_model_files))
+  cat(sprintf(
+    "   -> Depurados %d archivos model_*.rds residuales de corridas previas.\n",
+    length(stale_model_files)
+  ))
 }
 
-# Serializar tablas de benchmark
+# Serializar tablas de benchmark OOF
 saveRDS(df_benchmark_bal, file = file.path(opt$out_models, "benchmark_models_balanced.rds"))
 saveRDS(df_benchmark_bal, file = file.path(opt$out_models, "benchmark_models.rds"))
 utils::write.table(df_benchmark_bal, file = file.path(opt$out_models, "benchmark_models.tsv"), sep = "\t", row.names = FALSE, quote = FALSE)
@@ -514,49 +819,35 @@ utils::write.table(df_benchmark_unbal, file = file.path(opt$out_models, "benchma
 saveRDS(df_benchmark_all, file = file.path(opt$out_models, "benchmark_models_all.rds"))
 utils::write.table(df_benchmark_all, file = file.path(opt$out_models, "benchmark_models_all.tsv"), sep = "\t", row.names = FALSE, quote = FALSE)
 
-# Serializar métricas detalladas de Youden
-df_youden_bench <- youden_eval$benchmark
+# Serializar tabla de Youden (métricas OOF + umbral operativo ajustado en toda la donante)
+df_youden_bench <- yh_oof$youden_benchmark
 df_youden_bench$Umbral <- sapply(metricas_base, function(v) round(youden_eval$thresholds[[v]], 3))
 df_youden_bench$Indice_Youden_J <- df_youden_bench$Sensibilidad + df_youden_bench$Especificidad - 1
 saveRDS(df_youden_bench, file = file.path(opt$out_models, "youden_benchmark.rds"))
 utils::write.table(df_youden_bench, file = file.path(opt$out_models, "youden_benchmark.tsv"), sep = "\t", row.names = FALSE, quote = FALSE)
 
-# Consolidar matrices de confusión
-cm_youden <- list()
-for (var in metricas_base) {
-  pred_y <- factor(ifelse(df_ml[[var]] >= youden_eval$thresholds[[var]], "TP", "FP"), levels = c("TP", "FP"))
-  cm_youden[[var]] <- table(Prediccion = pred_y, Referencia = df_ml$Clase)
-}
-
-pred_h <- predict_weighted_heuristic(df_ml, youden_eval$thresholds, heuristic_res$weights, heuristic_res$global_threshold)
-cm_heur <- table(Prediccion = pred_h, Referencia = df_ml$Clase)
-
+# Consolidar matrices de confusión (todas OOF)
 confusion_matrices <- list(
-  youden     = cm_youden,
-  heuristic  = cm_heur,
+  youden     = yh_oof$cm_youden,
+  heuristic  = yh_oof$cm_heuristic,
   balanced   = res_bal$cms,
   unbalanced = res_unbal$cms,
   ml         = res_bal$cms
 )
 saveRDS(confusion_matrices, file = file.path(opt$out_models, "confusion_matrices.rds"))
 
-# Guardar especificación del sistema de consenso de 7 modelos
-pref_ml <- intersect(c("ElasticNet", "NaiveBayes", "SVM_Polinomial", "Red_Neuronal"), names(res_bal$models))
-if (length(pref_ml) < 4L && nrow(res_bal$benchmark) > 0) {
-  ranked_ml <- res_bal$benchmark %>%
-    dplyr::filter(Modelo != "Ensamble_Stacking") %>%
-    dplyr::arrange(dplyr::desc(ROC_AUC), dplyr::desc(F1_Score)) %>%
-    dplyr::pull(Modelo)
-  pref_ml <- unique(c(pref_ml, ranked_ml))[seq_len(min(4L, length(unique(c(pref_ml, ranked_ml)))))]
-}
 consensus_spec <- list(
-  predictors    = predictores,
-  metricas_base = metricas_base,
-  ml_voters     = pref_ml,
-  youden_voters = c("pct_recovered", "pct_identity"),
-  n_voters      = length(pref_ml) + 2L + 1L,
-  seed          = opt$seed,
-  sampling      = opt$sampling
+  predictors      = predictores,
+  metricas_base   = metricas_base,
+  ml_voters       = pref_ml,
+  youden_voters   = c("pct_recovered", "pct_identity"),
+  n_voters        = length(pref_ml) + 2L + 1L,
+  seed            = opt$seed,
+  sampling        = opt$sampling,
+  cv_folds        = opt$cv_folds,
+  cv_grouping     = cv_grouping_mode,
+  positive_class  = "Homologo_Valido",
+  negative_class  = "Hit_Espurio"
 )
 saveRDS(consensus_spec, file = file.path(opt$out_models, "consensus_spec.rds"))
 
@@ -567,17 +858,18 @@ if ("ElasticNet" %in% names(res_bal$models) || "ElasticNet" %in% names(res_unbal
     library(kernelshap)
     library(shapviz)
   })
-  set.seed(opt$seed)
-  bg_idx <- sample(seq_len(nrow(x_train)), min(30L, nrow(x_train)))
+  bg_idx <- withr::with_seed(as.integer(opt$seed), sample(seq_len(nrow(x_train)), min(30L, nrow(x_train))))
 
   if ("ElasticNet" %in% names(res_bal$models)) {
     shap_calc_bal <- tryCatch({
-      kernelshap::kernelshap(
-        object = res_bal$models[["ElasticNet"]],
-        X = x_train,
-        bg_X = x_train[bg_idx, , drop = FALSE],
-        pred_fun = function(m, d) stats::predict(m, newdata = d, type = "prob")[, "TP"]
-      )
+      withr::with_seed(as.integer(opt$seed), {
+        kernelshap::kernelshap(
+          object = res_bal$models[["ElasticNet"]],
+          X = x_train,
+          bg_X = x_train[bg_idx, , drop = FALSE],
+          pred_fun = function(m, d) stats::predict(m, newdata = d, type = "prob")[, "Homologo_Valido"]
+        )
+      })
     }, error = function(e) NULL)
     if (!is.null(shap_calc_bal)) {
       shap_obj_bal <- shapviz::shapviz(shap_calc_bal)
@@ -589,12 +881,14 @@ if ("ElasticNet" %in% names(res_bal$models) || "ElasticNet" %in% names(res_unbal
 
   if ("ElasticNet" %in% names(res_unbal$models)) {
     shap_calc_unbal <- tryCatch({
-      kernelshap::kernelshap(
-        object = res_unbal$models[["ElasticNet"]],
-        X = x_train,
-        bg_X = x_train[bg_idx, , drop = FALSE],
-        pred_fun = function(m, d) stats::predict(m, newdata = d, type = "prob")[, "TP"]
-      )
+      withr::with_seed(as.integer(opt$seed), {
+        kernelshap::kernelshap(
+          object = res_unbal$models[["ElasticNet"]],
+          X = x_train,
+          bg_X = x_train[bg_idx, , drop = FALSE],
+          pred_fun = function(m, d) stats::predict(m, newdata = d, type = "prob")[, "Homologo_Valido"]
+        )
+      })
     }, error = function(e) NULL)
     if (!is.null(shap_calc_unbal)) {
       shap_obj_unbal <- shapviz::shapviz(shap_calc_unbal)
@@ -604,7 +898,7 @@ if ("ElasticNet" %in% names(res_bal$models) || "ElasticNet" %in% names(res_unbal
   }
 }
 
-# 8. Compilación de reporte Quarto de solo lectura
+# 8. Compilación de reporte Quarto en modo de solo lectura
 cat("[8/8] Compilando reporte HTML de entrenamiento con Quarto...\n")
 qmd_file <- file.path(project_root, "training_report.qmd")
 if (!opt$render_report) {
@@ -665,8 +959,8 @@ if (!opt$render_report) {
 elapsed_sec <- as.numeric(difftime(Sys.time(), t_start, units = "secs"))
 
 options(width = 200)
-cat(sprintf("\nBenchmark final - escenario balanceado (%d métodos):\n", nrow(df_benchmark_bal)))
+cat(sprintf("\nBenchmark OOF final - escenario balanceado (%d métodos):\n", nrow(df_benchmark_bal)))
 print(df_benchmark_bal %>% dplyr::arrange(dplyr::desc(ROC_AUC), dplyr::desc(F1_Score)), digits = 3)
-cat(sprintf("\nBenchmark final - escenario desbalanceado (%d métodos):\n", nrow(df_benchmark_unbal)))
+cat(sprintf("\nBenchmark OOF final - escenario desbalanceado (%d métodos):\n", nrow(df_benchmark_unbal)))
 print(df_benchmark_unbal %>% dplyr::arrange(dplyr::desc(ROC_AUC), dplyr::desc(F1_Score)), digits = 3)
 cat(sprintf("\nArtefactos guardados en %s (%.2f s)\n", opt$out_models, elapsed_sec))

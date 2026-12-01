@@ -63,7 +63,7 @@ Subcomandos:
   train [opciones de 02_train_models.R]
       Ejecuta el módulo 02 (colinealidad Spearman, CV determinista, SHAP y reporte).
   infer -i <captus_stats.tsv> [--auto-zenodo] [opciones de 03_cnv_inference.R]
-      Ejecuta el módulo 03 (consenso de 7 modelos, matriz CNV y curva 30%-80%).
+      Ejecuta el módulo 03 (consenso de 7 modelos, matriz CNV y curva 30%-95%).
   transfer [--models-dir DIR] [--cit-data FILE] [--ste-data FILE] [--output FILE]
       Ejecuta el módulo 04 (transferibilidad inter-especie y concordancia CNV).
   reproduce-storvum [--cores N]
