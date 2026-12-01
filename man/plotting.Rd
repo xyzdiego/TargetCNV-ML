@@ -48,12 +48,14 @@ plot_metric_densities(
   metric_cols = c("pct_recovered", "pct_identity", "score", "wscore"),
   thresholds = NULL,
   colors = c(
+    Homologo_Valido = "#27ae60",
+    Hit_Espurio = "#e74c3c",
     TRUE_POSITIVE = "#27ae60",
     FALSE_POSITIVE = "#e74c3c",
     TP = "#27ae60",
     FP = "#e74c3c"
   ),
-  title = "Separaci\u00f3n entre Verdaderos Positivos (TP) y Falsos Positivos (FP)",
+  title = "Separaci\u00f3n entre Hom\u00f3logos V\u00e1lidos y Hits Espurios",
   subtitle = "Distribuci\u00f3n de densidad y puntos de corte de Youden (l\u00ednea punteada)",
   legend_position = "bottom",
   class_col = NULL
@@ -68,7 +70,7 @@ plot_spearman_collinearity(
 plot_cnv_threshold_sensitivity(
   df_sens,
   active_threshold = 50,
-  title = "Sensibilidad del Conteo de Copias al Umbral de Cobertura (30\% - 80\%)"
+  title = "Sensibilidad del Conteo de Copias al Umbral de Cobertura (30\% - 95\%)"
 )
 
 plot_transfer_raincloud(df_sc, mod_name, sp_name)
@@ -85,7 +87,7 @@ plot_consensus_distribution(
   df_consensus,
   verdict_col = "Veredicto_Consenso",
   title = "Clasificaci\u00f3n de Secuencias por Consenso Multimodelo",
-  subtitle = "Consenso de 7 Modelos (Hom\u00f3logo V\u00e1lido vs. Ruido Descartado)"
+  subtitle = "Consenso de 7 Modelos (Hom\u00f3logo V\u00e1lido vs. Hit Espurio)"
 )
 
 plot_cnv_heatmap(
@@ -108,23 +110,23 @@ plot_roc_curves(roc_list, title = "Curvas ROC Comparativas")
 \item{high_color}{Hex color for high values.}
 \item{low_color}{Hex color for low values.}
 \item{model_obj}{Trained \code{caret::train} object or named numeric vector of weights.}
-\item{df_data}{Optional training data frame used for permutation importance fallback.}
+\item{df_data}{Optional training data frame used for permutation importance.}
 \item{df}{Data frame with continuous metrics and binary class labels.}
 \item{response_col}{Response column name.}
 \item{metric_cols}{Character vector of metric column names.}
 \item{thresholds}{Optional named vector of Youden thresholds.}
-\item{colors}{Named color vector for \code{TP} and \code{FP} classes.}
+\item{colors}{Named color vector for \code{Homologo_Valido} and \code{Hit_Espurio}.}
 \item{legend_position}{Legend placement string.}
 \item{class_col}{Optional alias for \code{response_col}.}
-\item{cor_matrix}{Symmetric Spearman correlation matrix or list returned by \code{compute_spearman_collinearity()}.}
+\item{cor_matrix}{Symmetric Spearman correlation matrix or list from \code{compute_spearman_collinearity()}.}
 \item{p_matrix}{Optional matrix of pairwise p-values.}
 \item{df_sens}{Data frame returned by \code{evaluate_cnv_threshold_sensitivity()}.}
-\item{active_threshold}{Operating coverage threshold highlighted with a vertical dashed line.}
+\item{active_threshold}{Operating coverage threshold highlighted with a vertical line.}
 \item{df_sc}{Data frame with \code{Clase_Real} and \code{Puntaje}.}
 \item{mod_name}{Model name.}
 \item{sp_name}{Short species display name.}
 \item{df_benchmarks}{Benchmark summary table.}
-\item{metric_col}{Single metric column name for univariate ranking plots.}
+\item{metric_col}{Single metric column name.}
 \item{df_consensus}{Data frame returned by \code{consolidar_consenso()}.}
 \item{verdict_col}{Consensus verdict column name.}
 \item{df_cnv_annotated}{Annotated CNV sequence table.}

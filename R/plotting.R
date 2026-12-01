@@ -1,6 +1,5 @@
 # Gráficos diagnósticos de clasificación, colinealidad, sensibilidad y CNV (ggplot2)
 
-# Paleta de colores por modelo para mantener consistencia entre pestañas del reporte.
 get_model_color_palette <- function(model_name) {
   palettes <- list(
     ElasticNet                  = list(high = "#16a085", low = "#e8f8f5"),
@@ -49,9 +48,10 @@ get_model_color_palette <- function(model_name) {
   list(high = "#2980b9", low = "#f1f2f6")
 }
 
-# Grafica una matriz de confusión 2x2 con TP en la esquina superior izquierda.
+# Matriz de confusión 2x2: ejes con las clases biológicas (Homologo_Valido / Hit_Espurio)
+# y cuadrantes internos etiquetados con la notación diagnóstica TP / FP / FN / TN.
 plot_confusion_matrix <- function(cm_table,
-                                  title = "Matriz de Confusión",
+                                  title = "Matriz de Confusi\u00f3n",
                                   subtitle = NULL,
                                   high_color = NULL,
                                   low_color = NULL) {
@@ -64,16 +64,18 @@ plot_confusion_matrix <- function(cm_table,
   cm_df <- as.data.frame(as.table(cm_table))
   colnames(cm_df) <- c("Prediccion", "Referencia", "Frecuencia")
 
+  is_pos <- function(v) grepl("HOMOLOGO|ORTOLOGO|TRUE|^TP$", as.character(v), ignore.case = TRUE)
+
   cm_df <- cm_df %>%
     dplyr::mutate(
-      Referencia = dplyr::if_else(grepl("TRUE|TP", Referencia, ignore.case = TRUE), "TP", "FP"),
-      Prediccion = dplyr::if_else(grepl("TRUE|TP", Prediccion, ignore.case = TRUE), "TP", "FP"),
-      Referencia = factor(Referencia, levels = c("TP", "FP")),
-      Prediccion = factor(Prediccion, levels = c("FP", "TP")),
+      Referencia = dplyr::if_else(is_pos(Referencia), "Homologo_Valido", "Hit_Espurio"),
+      Prediccion = dplyr::if_else(is_pos(Prediccion), "Homologo_Valido", "Hit_Espurio"),
+      Referencia = factor(Referencia, levels = c("Homologo_Valido", "Hit_Espurio")),
+      Prediccion = factor(Prediccion, levels = c("Hit_Espurio", "Homologo_Valido")),
       Etiqueta_Celda = dplyr::case_when(
-        Referencia == "TP" & Prediccion == "TP" ~ "TP (Verdadero Positivo)",
-        Referencia == "FP" & Prediccion == "TP" ~ "FP (Falso Positivo)",
-        Referencia == "TP" & Prediccion == "FP" ~ "FN (Falso Negativo)",
+        Referencia == "Homologo_Valido" & Prediccion == "Homologo_Valido" ~ "TP (Verdadero Positivo)",
+        Referencia == "Hit_Espurio"     & Prediccion == "Homologo_Valido" ~ "FP (Falso Positivo)",
+        Referencia == "Homologo_Valido" & Prediccion == "Hit_Espurio"     ~ "FN (Falso Negativo)",
         TRUE ~ "TN (Verdadero Negativo)"
       )
     )
@@ -85,7 +87,7 @@ plot_confusion_matrix <- function(cm_table,
     ggplot2::geom_tile(ggplot2::aes(fill = Frecuencia), color = "white", linewidth = 1.2) +
     ggplot2::geom_text(
       ggplot2::aes(label = sprintf("%d\n(%s)", round(Frecuencia, 0), Etiqueta_Celda)),
-      size = 4.0,
+      size = 3.8,
       fontface = "bold",
       color = ifelse(cm_df$Frecuencia > max_freq / 2, "white", "#2c3e50")
     ) +
@@ -101,14 +103,14 @@ plot_confusion_matrix <- function(cm_table,
       plot.title = ggplot2::element_text(face = "bold", hjust = 0.5, size = 11.5),
       plot.subtitle = ggplot2::element_text(hjust = 0.5, color = "#5d6d7e", size = 9.5),
       axis.title = ggplot2::element_text(face = "bold", size = 10),
-      axis.text = ggplot2::element_text(face = "bold", size = 10),
+      axis.text = ggplot2::element_text(face = "bold", size = 9.5),
       legend.position = "none",
       panel.grid = ggplot2::element_blank()
     )
 }
 
-# Calcula la importancia real de variables evitando el reescalado min-max (que fuerza un 0% artificial)
-# y el respaldo filterVarImp de caret en modelos sin importancia intrínseca (SVM, NB, KNN, QDA).
+# Importancia específica por modelo con normalización proporcional (suma = 100%)
+# y permutación determinista sobre P(Homologo_Valido) cuando el motor no tiene varImp propio.
 plot_model_varimp <- function(model_obj,
                               df_data = NULL,
                               model_name = "Modelo",
@@ -117,7 +119,7 @@ plot_model_varimp <- function(model_obj,
   if (is.null(high_color)) high_color <- pal$high
 
   imp_df <- NULL
-  sub_label <- "Contribución relativa (%)"
+  sub_label <- "Contribuci\u00f3n relativa (%)"
 
   scale_prop <- function(v) {
     v <- abs(as.numeric(v))
@@ -148,18 +150,17 @@ plot_model_varimp <- function(model_obj,
              is.function(model_obj$modelInfo$varImp)) {
     imp_df <- tryCatch({
       vi <- caret::varImp(model_obj, scale = FALSE)$importance
-      col_pick <- if ("Overall" %in% colnames(vi)) "Overall" else if ("TP" %in% colnames(vi)) "TP" else colnames(vi)[1]
+      col_pick <- intersect(c("Overall", "Homologo_Valido", "TP"), colnames(vi))[1]
+      if (is.na(col_pick)) col_pick <- colnames(vi)[1]
       data.frame(
         Variable = rownames(vi),
         Importancia = scale_prop(vi[[col_pick]]),
         stringsAsFactors = FALSE
       )
     }, error = function(e) NULL)
-    if (!is.null(imp_df)) sub_label <- "Importancia intrínseca proporcional (%)"
+    if (!is.null(imp_df)) sub_label <- "Importancia intr\u00ednseca proporcional (%)"
   }
 
-  # Modelos sin varImp intrínseco (SVM, NaiveBayes, KNN, QDA, DNN) o respaldo ante fallo:
-  # se estima la sensibilidad por permutación directamente sobre P(TP) del modelo entrenado.
   if (is.null(imp_df) || nrow(imp_df) == 0 || all(is.na(imp_df$Importancia))) {
     train_x <- if (is.list(model_obj) && !is.null(model_obj$trainingData)) {
       model_obj$trainingData[, setdiff(colnames(model_obj$trainingData), ".outcome"), drop = FALSE]
@@ -170,17 +171,21 @@ plot_model_varimp <- function(model_obj,
     }
 
     if (!is.null(train_x) && ncol(train_x) > 0) {
-      base_probs <- tryCatch(
-        suppressWarnings(stats::predict(model_obj, newdata = train_x, type = "prob")[, "TP"]),
+      base_pr <- tryCatch(
+        suppressWarnings(stats::predict(model_obj, newdata = train_x, type = "prob")),
         error = function(e) NULL
       )
-      if (!is.null(base_probs)) {
+      if (!is.null(base_pr)) {
+        pos_col <- intersect(c("Homologo_Valido", "TP", "TRUE_POSITIVE"), colnames(base_pr))[1]
+        if (is.na(pos_col)) pos_col <- colnames(base_pr)[1]
+        base_probs <- as.numeric(base_pr[[pos_col]])
+
         scores <- withr::with_seed(1234L, {
           vapply(colnames(train_x), function(col_v) {
             diffs <- replicate(10L, {
               x_perm <- train_x
               x_perm[[col_v]] <- sample(train_x[[col_v]])
-              perm_probs <- suppressWarnings(stats::predict(model_obj, newdata = x_perm, type = "prob")[, "TP"])
+              perm_probs <- as.numeric(suppressWarnings(stats::predict(model_obj, newdata = x_perm, type = "prob"))[[pos_col]])
               mean(abs(base_probs - perm_probs), na.rm = TRUE)
             })
             mean(diffs, na.rm = TRUE)
@@ -191,7 +196,7 @@ plot_model_varimp <- function(model_obj,
           Importancia = scale_prop(scores),
           stringsAsFactors = FALSE
         )
-        sub_label <- "Importancia por permutación sobre P(TP) (%)"
+        sub_label <- "Importancia por permutaci\u00f3n sobre P(Hom\u00f3logo V\u00e1lido) (%)"
       }
     }
   }
@@ -219,20 +224,19 @@ plot_model_varimp <- function(model_obj,
     ggplot2::labs(
       title = paste("Importancia de Variables:", model_name),
       subtitle = sub_label,
-      x = "Contribución Relativa (%)",
+      x = "Contribuci\u00f3n Relativa (%)",
       y = "Variable Predictora"
     ) +
     ggplot2::theme_minimal(base_size = 12) +
     ggplot2::theme(
       plot.title = ggplot2::element_text(face = "bold", hjust = 0.5, size = 11.5),
-      plot.subtitle = ggplot2::element_text(hjust = 0.5, color = "#5d6d7e", size = 9.5),
+      plot.subtitle = ggplot2::element_text(hjust = 0.5, color = "#5d6d7e", size = 9.2),
       axis.title = ggplot2::element_text(face = "bold", size = 10),
       axis.text.y = ggplot2::element_text(face = "bold", size = 10),
       legend.position = "none"
     )
 }
 
-# Diagrama de topología para redes neuronales (nnet, avNNet, MLP, DNN).
 plot_neural_net_topology <- function(model_obj,
                                      title = "Arquitectura de la Red Neuronal") {
   if (is.null(model_obj) || is.null(model_obj$finalModel)) {
@@ -288,7 +292,7 @@ plot_neural_net_topology <- function(model_obj,
     layer_names <- c(
       sprintf("Entrada\n(%d vars)", n_in),
       sapply(seq_along(hidden_sizes), function(i) sprintf("Capa Oculta %d\n(%d neuronas)", i, hidden_sizes[i])),
-      "Salida\n(TP / FP)"
+      "Salida\n(Hom\u00f3logo / Espurio)"
     )
     layer_counts <- c(n_in, hidden_sizes, 2)
     vis_counts <- pmin(layer_counts, 12)
@@ -300,7 +304,7 @@ plot_neural_net_topology <- function(model_obj,
       lbls <- if (lx == 1 && k == length(in_vars)) {
         in_vars
       } else if (lx == length(vis_counts)) {
-        c("TP", "FP")
+        c("Hom.", "Esp.")
       } else {
         paste0("H", lx - 1, "_", seq_len(k))
       }
@@ -369,15 +373,15 @@ plot_neural_net_topology <- function(model_obj,
   }
 }
 
-# Curvas de densidad TP vs. FP por métrica continua con cortes de Youden opcionales.
 plot_metric_densities <- function(df,
                                   response_col = "Clase",
                                   metric_cols = c("pct_recovered", "pct_identity", "score", "wscore"),
                                   thresholds = NULL,
-                                  colors = c("TRUE_POSITIVE" = "#27ae60", "FALSE_POSITIVE" = "#e74c3c",
+                                  colors = c("Homologo_Valido" = "#27ae60", "Hit_Espurio" = "#e74c3c",
+                                             "TRUE_POSITIVE" = "#27ae60", "FALSE_POSITIVE" = "#e74c3c",
                                              "TP" = "#27ae60", "FP" = "#e74c3c"),
-                                  title = "Separación entre Verdaderos Positivos (TP) y Falsos Positivos (FP)",
-                                  subtitle = "Distribución de densidad y puntos de corte de Youden (línea punteada)",
+                                  title = "Separaci\u00f3n entre Hom\u00f3logos V\u00e1lidos y Hits Espurios",
+                                  subtitle = "Distribuci\u00f3n de densidad y puntos de corte de Youden (l\u00ednea punteada)",
                                   legend_position = "bottom",
                                   class_col = NULL) {
   if (!is.null(class_col) && nzchar(class_col)) response_col <- class_col
@@ -388,7 +392,8 @@ plot_metric_densities <- function(df,
   df_long <- df %>%
     dplyr::select(dplyr::all_of(c(response_col, metric_cols))) %>%
     dplyr::mutate(
-      Clase_Simple = ifelse(.data[[response_col]] %in% c("TRUE_POSITIVE", "TP"), "TP", "FP")
+      Clase_Simple = ifelse(.data[[response_col]] %in% c("Homologo_Valido", "Ortologo_Valido", "TRUE_POSITIVE", "TP"),
+                            "Homologo_Valido", "Hit_Espurio")
     ) %>%
     tidyr::pivot_longer(
       cols = dplyr::all_of(metric_cols),
@@ -396,9 +401,14 @@ plot_metric_densities <- function(df,
       values_to = "Valor"
     )
 
-  tp_col <- if ("TP" %in% names(colors)) colors[["TP"]] else if ("TRUE_POSITIVE" %in% names(colors)) colors[["TRUE_POSITIVE"]] else "#27ae60"
-  fp_col <- if ("FP" %in% names(colors)) colors[["FP"]] else if ("FALSE_POSITIVE" %in% names(colors)) colors[["FALSE_POSITIVE"]] else "#e74c3c"
-  cls_pal <- c("TP" = tp_col, "FP" = fp_col)
+  pick_col <- function(keys, fallback) {
+    hit <- intersect(keys, names(colors))[1]
+    if (!is.na(hit)) colors[[hit]] else fallback
+  }
+  cls_pal <- c(
+    "Homologo_Valido" = pick_col(c("Homologo_Valido", "TRUE_POSITIVE", "TP"), "#27ae60"),
+    "Hit_Espurio"     = pick_col(c("Hit_Espurio", "FALSE_POSITIVE", "FP"), "#e74c3c")
+  )
 
   p <- ggplot2::ggplot(
     df_long,
@@ -411,7 +421,7 @@ plot_metric_densities <- function(df,
     ggplot2::labs(
       title = title,
       subtitle = subtitle,
-      x = "Valor de la Métrica",
+      x = "Valor de la M\u00e9trica",
       y = "Densidad",
       fill = "Clase",
       color = "Clase"
@@ -493,7 +503,7 @@ plot_spearman_collinearity <- function(cor_matrix,
     ) +
     ggplot2::labs(
       title = title,
-      subtitle = "Diagnóstico no paramétrico de dependencia monótona entre predictores continuos",
+      subtitle = "Diagn\u00f3stico no param\u00e9trico de dependencia mon\u00f3tona entre predictores continuos",
       x = NULL,
       y = NULL
     ) +
@@ -506,63 +516,81 @@ plot_spearman_collinearity <- function(cor_matrix,
     )
 }
 
-# Curva de sensibilidad de --cov_threshold (30% a 80%) con o sin referencia de copias reales.
 plot_cnv_threshold_sensitivity <- function(df_sens,
                                            active_threshold = 50.0,
-                                           title = "Sensibilidad del Conteo de Copias al Umbral de Cobertura (30% - 80%)") {
+                                           title = "Sensibilidad del Conteo de Copias al Umbral de Cobertura (30% - 95%)") {
   stopifnot(is.data.frame(df_sens), "Umbral_Cobertura" %in% colnames(df_sens))
 
   has_species <- "Especie" %in% colnames(df_sens)
-  has_gt <- all(c("Concordancia_Exacta", "RMSE") %in% colnames(df_sens))
+  has_regime  <- "Regimen" %in% colnames(df_sens) && length(unique(df_sens$Regimen)) > 1L
+  has_gt      <- all(c("Concordancia_Exacta", "RMSE") %in% colnames(df_sens))
+  x_rng       <- range(df_sens$Umbral_Cobertura, na.rm = TRUE)
+  x_breaks    <- seq(floor(x_rng[1] / 10) * 10, ceiling(x_rng[2] / 5) * 5, by = 10)
 
   if (has_gt) {
     metric_map <- c(
       "Concordancia_Exacta" = "Concordancia Exacta",
-      "Kappa_Cuadratico"    = "Kappa Cuadrático Ponderado",
+      "Kappa_Cuadratico"    = "Kappa Cuadr\u00e1tico Ponderado",
       "Spearman_Rho"        = "Spearman rho",
       "RMSE"                = "RMSE (Copias)"
     )
     avail_m <- intersect(names(metric_map), colnames(df_sens))
-    keep_cols <- unique(c(if (has_species) "Especie", "Umbral_Cobertura", avail_m))
+    keep_cols <- unique(c(if (has_species) "Especie", if (has_regime) "Regimen", "Umbral_Cobertura", avail_m))
 
     df_long <- df_sens[, keep_cols, drop = FALSE] %>%
       tidyr::pivot_longer(cols = dplyr::all_of(avail_m), names_to = "Metrica", values_to = "Valor") %>%
       dplyr::filter(!is.na(Valor)) %>%
       dplyr::mutate(Metrica_Label = factor(metric_map[Metrica], levels = unname(metric_map[avail_m])))
 
-    p <- if (has_species) {
+    p <- if (has_species && has_regime) {
+      ggplot2::ggplot(
+        df_long,
+        ggplot2::aes(x = Umbral_Cobertura, y = Valor, color = Especie, linetype = Regimen, group = interaction(Especie, Regimen))
+      ) +
+        ggplot2::geom_vline(xintercept = active_threshold, linetype = "dotted", color = "#7f8c8d", linewidth = 0.8) +
+        ggplot2::geom_line(linewidth = 0.95) +
+        ggplot2::geom_point(size = 2.0) +
+        ggplot2::scale_linetype_manual(values = c("Consenso_7_Modelos" = "solid", "Sin_Filtro_ML" = "dashed"))
+    } else if (has_species) {
       ggplot2::ggplot(df_long, ggplot2::aes(x = Umbral_Cobertura, y = Valor, color = Especie, group = Especie)) +
         ggplot2::geom_vline(xintercept = active_threshold, linetype = "dashed", color = "#7f8c8d", linewidth = 0.8) +
         ggplot2::geom_line(linewidth = 1.0) +
-        ggplot2::geom_point(size = 2.4)
+        ggplot2::geom_point(size = 2.3)
+    } else if (has_regime) {
+      ggplot2::ggplot(df_long, ggplot2::aes(x = Umbral_Cobertura, y = Valor, color = Regimen, linetype = Regimen)) +
+        ggplot2::geom_vline(xintercept = active_threshold, linetype = "dotted", color = "#7f8c8d", linewidth = 0.8) +
+        ggplot2::geom_line(linewidth = 1.0) +
+        ggplot2::geom_point(size = 2.2)
     } else {
       ggplot2::ggplot(df_long, ggplot2::aes(x = Umbral_Cobertura, y = Valor)) +
         ggplot2::geom_vline(xintercept = active_threshold, linetype = "dashed", color = "#7f8c8d", linewidth = 0.8) +
         ggplot2::geom_line(linewidth = 1.0, color = "#1f618d") +
-        ggplot2::geom_point(size = 2.4, color = "#1f618d")
+        ggplot2::geom_point(size = 2.3, color = "#1f618d")
     }
 
     p <- p +
       ggplot2::facet_wrap(~ Metrica_Label, scales = "free_y") +
-      ggplot2::scale_x_continuous(breaks = seq(30, 80, by = 10)) +
+      ggplot2::scale_x_continuous(breaks = x_breaks) +
       ggplot2::labs(
         title = title,
-        subtitle = sprintf("Línea vertical punteada: umbral operativo de %.0f%%", active_threshold),
+        subtitle = sprintf("L\u00ednea vertical: umbral operativo de %.0f%% (zona 30%%-80%% y codo superior >80%%)", active_threshold),
         x = "Umbral de Cobertura para Copias Adicionales (%)",
-        y = "Valor de la Métrica",
-        color = if (has_species) "Especie" else NULL
+        y = "Valor de la M\u00e9trica",
+        color = if (has_species) "Especie" else if (has_regime) "R\u00e9gimen" else NULL,
+        linetype = if (has_regime) "R\u00e9gimen" else NULL
       ) +
       ggplot2::theme_bw(base_size = 11.5) +
       ggplot2::theme(
         plot.title = ggplot2::element_text(face = "bold", hjust = 0.5),
         plot.subtitle = ggplot2::element_text(hjust = 0.5, color = "#5d6d7e"),
         strip.text = ggplot2::element_text(face = "bold"),
-        legend.position = if (has_species) "bottom" else "none"
+        legend.position = if (has_species || has_regime) "bottom" else "none"
       )
     return(p)
   }
 
-  df_long <- df_sens %>%
+  df_plot <- if (has_regime) df_sens %>% dplyr::filter(Regimen == "Consenso_7_Modelos") else df_sens
+  df_long <- df_plot %>%
     dplyr::select(Umbral_Cobertura, Copias_Totales_Estimadas, Homologos_Confirmados, Fragmentos_No_Contados) %>%
     tidyr::pivot_longer(
       cols = c("Copias_Totales_Estimadas", "Homologos_Confirmados", "Fragmentos_No_Contados"),
@@ -573,7 +601,7 @@ plot_cnv_threshold_sensitivity <- function(df_sens,
       Categoria = dplyr::recode(
         Categoria,
         "Copias_Totales_Estimadas" = "Copias Totales Estimadas",
-        "Homologos_Confirmados"    = "Homólogos Adicionales (>= umbral)",
+        "Homologos_Confirmados"    = "Hom\u00f3logos Adicionales (>= umbral)",
         "Fragmentos_No_Contados"   = "Fragmentos No Contados (< umbral)"
       )
     )
@@ -581,19 +609,19 @@ plot_cnv_threshold_sensitivity <- function(df_sens,
   ggplot2::ggplot(df_long, ggplot2::aes(x = Umbral_Cobertura, y = Conteo, color = Categoria)) +
     ggplot2::geom_vline(xintercept = active_threshold, linetype = "dashed", color = "#7f8c8d", linewidth = 0.8) +
     ggplot2::geom_line(linewidth = 1.0) +
-    ggplot2::geom_point(size = 2.4) +
+    ggplot2::geom_point(size = 2.3) +
     ggplot2::scale_color_manual(values = c(
-      "Copias Totales Estimadas"          = "#2c3e50",
-      "Homólogos Adicionales (>= umbral)" = "#27ae60",
-      "Fragmentos No Contados (< umbral)" = "#d35400"
+      "Copias Totales Estimadas"             = "#2c3e50",
+      "Hom\u00f3logos Adicionales (>= umbral)" = "#27ae60",
+      "Fragmentos No Contados (< umbral)"    = "#d35400"
     )) +
-    ggplot2::scale_x_continuous(breaks = seq(30, 80, by = 5)) +
+    ggplot2::scale_x_continuous(breaks = seq(30, 95, by = 5)) +
     ggplot2::labs(
       title = title,
-      subtitle = sprintf("Estabilidad empírica del conteo frente al umbral (umbral activo: %.0f%%)", active_threshold),
+      subtitle = sprintf("Estabilidad emp\u00edrica del conteo frente al umbral (umbral activo: %.0f%%)", active_threshold),
       x = "Umbral de Cobertura Individual (%)",
-      y = "Número de Secuencias / Copias",
-      color = "Categoría"
+      y = "N\u00famero de Secuencias / Copias",
+      color = "Categor\u00eda"
     ) +
     ggplot2::theme_bw(base_size = 11.5) +
     ggplot2::theme(
@@ -603,24 +631,25 @@ plot_cnv_threshold_sensitivity <- function(df_sens,
     )
 }
 
-# Raincloud (densidad + boxplot + jitter) para puntajes P(TP) en especies receptoras.
 plot_transfer_raincloud <- function(df_sc, mod_name, sp_name) {
   df_sc <- df_sc %>%
     dplyr::filter(!is.na(Puntaje) & !is.na(Clase_Real)) %>%
     dplyr::mutate(
-      Clase_Factor = factor(as.character(Clase_Real), levels = c("FP", "TP")),
+      Clase_Norm = ifelse(as.character(Clase_Real) %in% c("Homologo_Valido", "Ortologo_Valido", "TRUE_POSITIVE", "TP"),
+                          "Homologo_Valido", "Hit_Espurio"),
+      Clase_Factor = factor(Clase_Norm, levels = c("Hit_Espurio", "Homologo_Valido")),
       x_num = as.numeric(Clase_Factor)
     )
 
   if (nrow(df_sc) < 2) return(NULL)
 
-  pal_base <- c("FP" = "#c0392b", "TP" = "#27ae60")
+  pal_base <- c("Hit_Espurio" = "#c0392b", "Homologo_Valido" = "#27ae60")
   has_cs   <- requireNamespace("colorspace", quietly = TRUE)
 
   col_dark <- if (has_cs) {
     stats::setNames(colorspace::darken(pal_base, 0.12, space = "HLS"), names(pal_base))
   } else {
-    c("FP" = "#922b21", "TP" = "#1e8449")
+    c("Hit_Espurio" = "#922b21", "Homologo_Valido" = "#1e8449")
   }
   col_fill_dens <- if (has_cs) {
     stats::setNames(colorspace::lighten(pal_base, 0.48), names(pal_base))
@@ -637,10 +666,10 @@ plot_transfer_raincloud <- function(df_sc, mod_name, sp_name) {
   y_max  <- max(df_sc$Puntaje, na.rm = TRUE)
   y_span <- if ((y_max - y_min) > 1e-6) (y_max - y_min) else 1.0
 
-  dens_list <- lapply(c("FP", "TP"), function(cl) {
+  dens_list <- lapply(c("Hit_Espurio", "Homologo_Valido"), function(cl) {
     sub_v <- df_sc$Puntaje[df_sc$Clase_Factor == cl]
     if (length(sub_v) == 0) return(NULL)
-    x_b <- if (cl == "FP") 1.0 else 2.0
+    x_b <- if (cl == "Hit_Espurio") 1.0 else 2.0
     bw_val <- if (length(sub_v) > 1 && stats::sd(sub_v) > 1e-6) {
       max(stats::bw.nrd0(sub_v) * 0.65, 0.025 * y_span)
     } else {
@@ -652,7 +681,7 @@ plot_transfer_raincloud <- function(df_sc, mod_name, sp_name) {
     )
     d_norm <- if (max(d_obj$y) > 0) (d_obj$y / max(d_obj$y)) * 0.36 else rep(0, length(d_obj$y))
     data.frame(
-      Clase_Factor = factor(cl, levels = c("FP", "TP")),
+      Clase_Factor = factor(cl, levels = c("Hit_Espurio", "Homologo_Valido")),
       x_poly = c(rep(x_b + 0.15, length(d_obj$x)), rev(x_b + 0.15 + d_norm)),
       y_poly = c(d_obj$x, rev(d_obj$x))
     )
@@ -711,21 +740,21 @@ plot_transfer_raincloud <- function(df_sc, mod_name, sp_name) {
       ylim = c(y_min - 0.05 * y_span, y_max + 0.20 * y_span),
       clip = "off"
     ) +
-    ggplot2::scale_x_continuous(breaks = c(1, 2), labels = c("FP", "TP")) +
+    ggplot2::scale_x_continuous(breaks = c(1, 2), labels = c("Hit_Espurio", "Homologo_Valido")) +
     ggplot2::scale_color_manual(values = col_dark, guide = "none") +
     ggplot2::scale_fill_manual(values = col_fill_dens, guide = "none") +
     ggplot2::labs(
-      title = paste0("Separación de Puntaje/Probabilidad: ", mod_name),
-      subtitle = paste0("Distribución en ", sp_name, " (TP vs. FP)"),
+      title = paste0("Separaci\u00f3n de Puntaje/Probabilidad: ", mod_name),
+      subtitle = paste0("Distribuci\u00f3n en ", sp_name, " (Hom\u00f3logo V\u00e1lido vs. Hit Espurio)"),
       x = NULL,
-      y = "Probabilidad P(TP) / Puntaje"
+      y = "Probabilidad P(Hom\u00f3logo V\u00e1lido) / Puntaje"
     ) +
     ggplot2::theme_minimal(base_size = 12) +
     ggplot2::theme(
       panel.grid.minor = ggplot2::element_blank(),
       panel.grid.major.y = ggplot2::element_blank(),
       axis.ticks = ggplot2::element_blank(),
-      axis.text.y = ggplot2::element_text(color = col_dark[c("FP", "TP")], face = "bold", size = 13),
+      axis.text.y = ggplot2::element_text(color = col_dark[c("Hit_Espurio", "Homologo_Valido")], face = "bold", size = 11),
       axis.title.x = ggplot2::element_text(face = "bold", size = 10.5, margin = ggplot2::margin(t = 8)),
       plot.title = ggplot2::element_text(face = "bold", size = 11),
       plot.subtitle = ggplot2::element_text(color = "#5d6d7e", size = 9.5, margin = ggplot2::margin(0, 0, 10, 0)),
@@ -773,7 +802,7 @@ plot_model_benchmarks <- function(df_benchmarks,
         ggplot2::coord_flip() +
         ggplot2::scale_fill_manual(values = metric_palette) +
         ggplot2::scale_y_continuous(limits = c(0, 1.05)) +
-        ggplot2::labs(title = title, subtitle = "Todos los modelos evaluados", x = "Modelo / Estrategia", y = "Puntaje (0 a 1)", fill = "Métrica") +
+        ggplot2::labs(title = title, subtitle = "Todos los modelos evaluados", x = "Modelo / Estrategia", y = "Puntaje (0 a 1)", fill = "M\u00e9trica") +
         ggplot2::theme_bw(base_size = 12) +
         ggplot2::theme(
           plot.title = ggplot2::element_text(face = "bold", hjust = 0.5),
@@ -802,8 +831,8 @@ plot_model_benchmarks <- function(df_benchmarks,
 
 plot_consensus_distribution <- function(df_consensus,
                                         verdict_col = "Veredicto_Consenso",
-                                        title = "Clasificación de Secuencias por Consenso Multimodelo",
-                                        subtitle = "Consenso de 7 Modelos (Homólogo Válido vs. Ruido Descartado)") {
+                                        title = "Clasificaci\u00f3n de Secuencias por Consenso Multimodelo",
+                                        subtitle = "Consenso de 7 Modelos (Hom\u00f3logo V\u00e1lido vs. Hit Espurio)") {
   stopifnot(is.data.frame(df_consensus))
   stopifnot(verdict_col %in% colnames(df_consensus))
 
@@ -814,13 +843,14 @@ plot_consensus_distribution <- function(df_consensus,
     ggplot2::geom_col(color = "black", alpha = 0.85, width = 0.6) +
     ggplot2::geom_text(ggplot2::aes(label = Frecuencia), vjust = -0.4, size = 4.5, fontface = "bold") +
     ggplot2::scale_fill_manual(values = c(
-      "Homologo_Valido" = "#27ae60",
-      "Ortologo_Valido" = "#27ae60",
+      "Homologo_Valido"  = "#27ae60",
+      "Ortologo_Valido"  = "#27ae60",
+      "Hit_Espurio"      = "#c0392b",
       "Ruido_Descartado" = "#c0392b"
     )) +
     ggplot2::scale_y_continuous(expand = ggplot2::expansion(mult = c(0, 0.15))) +
     ggplot2::theme_bw(base_size = 13) +
-    ggplot2::labs(title = title, subtitle = subtitle, x = "Resultado del Consenso", y = "Número de Secuencias", fill = "Categoría") +
+    ggplot2::labs(title = title, subtitle = subtitle, x = "Resultado del Consenso", y = "N\u00famero de Secuencias", fill = "Categor\u00eda") +
     ggplot2::theme(
       plot.title = ggplot2::element_text(face = "bold", hjust = 0.5),
       plot.subtitle = ggplot2::element_text(hjust = 0.5, color = "#5d6d7e"),
@@ -828,13 +858,12 @@ plot_consensus_distribution <- function(df_consensus,
     )
 }
 
-# Mapa de calor de copias funcionales para los top_n_loci ortogrupos más abundantes.
 plot_cnv_heatmap <- function(df_cnv_annotated = NULL,
                              cnv_matrix = NULL,
                              sample_col = "Sample",
                              locus_col = "Locus_Ortogrupo",
                              top_n_loci = 30,
-                             title = "Matriz de Variación en el Número de Copias (CNV)",
+                             title = "Matriz de Variaci\u00f3n en el N\u00famero de Copias (CNV)",
                              subtitle = "Conteo de copias funcionales estimadas tras el filtro de cobertura") {
   if (!is.null(df_cnv_annotated) && is.data.frame(df_cnv_annotated) &&
       all(c(sample_col, locus_col) %in% colnames(df_cnv_annotated))) {

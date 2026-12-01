@@ -1,6 +1,6 @@
 ---
 title: "TargetCNV-ML: Reporte de Transferencia Filogenética y Concordancia CNV"
-subtitle: "Validación Inter-Especie según Escala del Genoma, Concordancia por Ortogrupo y Calibración del Umbral de Cobertura"
+subtitle: "Validación Inter-Especie según Escala del Genoma, Concordancia por Ortogrupo y Calibración de Cobertura (30%-95%)"
 author: "TargetCNV-ML"
 date: today
 format:
@@ -91,12 +91,12 @@ if (!models_ready) {
 La evaluación de transferibilidad aplica sin reajuste paramétrico los clasificadores entrenados en *Solanum torvum* sobre especies receptoras con distinta continuidad estructural de ensamblaje:
 
 <div class="formula-box">
-- **Escala cromosómica (`overlap`):** el etiquetado de referencia se obtiene por intersección de coordenadas genómicas y hebra (`GenomicRanges::findOverlaps`, `ignore.strand = FALSE`) entre los contigs de CAPTUS y los modelos génicos anotados en el GFF3 del genoma receptor, conservando por locus el hit con mayor longitud alineada (`ref_len_matched`) y cobertura (`pct_recovered`).
-- **Escala de contigs (`target_attr`):** en ensamblajes fragmentados sin pseudomoléculas cromosómicas ni GFF3 de genes completo, los identificadores de locus se extraen del atributo `Target` generado por Scipio/CAPTUS y se reconcilian los grupos jerárquicos `HOG_ID` con los ortogrupos pangenómicos `OG_ID` mediante la tabla de diseño de sondas antes de resolver redundancias intra-locus.
+- **Escala cromosómica (`overlap`):** el etiquetado biológico (`Homologo_Valido` vs. `Hit_Espurio`) se obtiene por intersección de coordenadas genómicas y hebra (`GenomicRanges::findOverlaps`, `ignore.strand = FALSE`) entre los contigs de CAPTUS y los modelos génicos anotados en el GFF3 del genoma receptor, conservando por locus el hit con mayor longitud alineada (`ref_len_matched`) y cobertura (`pct_recovered`).
+- **Escala de contigs (`target_attr`):** en ensamblajes fragmentados sin pseudomoléculas cromosómicas ni GFF3 de genes completo, los identificadores de locus se extraen del atributo `Target` generado por Scipio/CAPTUS y se reconcilian mediante el puente completo **1:N** entre ortogrupos pangenómicos (`OG_ID`) y subclados jerárquicos (`HOG_ID`) respaldados por sondas (`n_probes`), preservando todos los subclados hermanos sin desempates arbitrarios antes de la deduplicación intra-locus.
 </div>
 
 <div class="note-box">
-**Nota metodológica sobre `Ensamble_Stacking` y la curva de cobertura:** En esta versión del paquete, `predict_stacking_probs()` alinea explícitamente el nivel de probabilidad de `caretEnsemble::makePredObsMatrix()` (corrigiendo la inversión de probabilidades que afectaba a las predicciones crudas en el manuscrito inicial). Por otro lado, sobre las especies de referencia el consenso de 7 modelos suele descartar previamente los hits por debajo de ~80% de cobertura, por lo que la curva `--cov_threshold` (`30%` a `80%`) resulta plana en estos conjuntos y expresa su efecto principalmente en cohortes silvestres más heterogéneas.
+**Evaluación estrictamente fuera de muestra y calibración `30%`–`95%`:** Todos los indicadores de *S. torvum* (incluidos `Youden_*`, `Weighted_Heuristic`, `Ensamble_Stacking` y `Consenso_7_Modelos`) corresponden a predicciones **fuera de muestra (OOF)** bajo validación cruzada agrupada por `OG_ID`. Además, `Ensamble_Stacking` emplea remuestreo simétrico y probabilidades alineadas en `predict_stacking_probs()`, y el barrido de `--cov_threshold` cubre de `30%` a `95%` contrastando `Consenso_7_Modelos` (línea continua) frente a `Sin_Filtro_ML` (línea discontinua) para evidenciar tanto la protección frente a ruido fragmentado en `30%`–`80%` como el codo superior `>80%`.
 </div>
 
 ## Desempeño de Clasificación por Especie y Escala Genómica
@@ -112,7 +112,7 @@ if (!is.null(transfer_results) && length(transfer_results) > 0) {
 
 ## Concordancia de Número de Copias por Ortogrupo y Calibración de `--cov_threshold`
 
-Además de evaluar la clasificación binaria a nivel de secuencia individual (`TP` vs. `FP`), se contrasta el conteo final de copias estimado por el consenso de 7 modelos ($\widehat{\text{CNV}}_{\text{OG}}$) frente al número real de copias validadas por ortogrupo ($\text{CNV}^{\text{real}}_{\text{OG}}$), empleando cuatro indicadores complementarios: correlación por rangos de Spearman ($\rho$), coeficiente Kappa cuadrático ponderado ($\kappa_w$), error cuadrático medio ($\text{RMSE}$) y tasa de concordancia exacta de copias. Paralelamente, se explora la sensibilidad empírica del parámetro `--cov_threshold` entre $30\%$ y $80\%$ para evaluar la estabilidad del umbral operativo del $50\%$.
+Además de evaluar la clasificación binaria a nivel de secuencia individual (`Homologo_Valido` vs. `Hit_Espurio`, resumida mediante `TP`/`FP`/`FN`/`TN` en las matrices de confusión), se contrasta el conteo final de copias estimado por el consenso de 7 modelos ($\widehat{\text{CNV}}_{\text{OG}}$) frente al número real de copias validadas por ortogrupo ($\text{CNV}^{\text{real}}_{\text{OG}}$), empleando cuatro indicadores complementarios: correlación por rangos de Spearman ($\rho$), coeficiente Kappa cuadrático ponderado ($\kappa_w$), error cuadrático medio ($\text{RMSE}$) y tasa de concordancia exacta de copias. Paralelamente, se explora la sensibilidad empírica del parámetro `--cov_threshold` entre $30\%$ y $95\%$ bajo ambos regímenes (`Consenso_7_Modelos` vs. `Sin_Filtro_ML`).
 
 ::: {.panel-tabset}
 
@@ -133,28 +133,28 @@ if (!is.null(df_conc_summary) && nrow(df_conc_summary) > 0) {
     dplyr::select(-Concordancia_Exacta)
   make_export_dt(
     df_c_disp,
-    caption_txt = sprintf("Concordancia de número de copias a nivel de ortogrupo con umbral --cov_threshold = %.1f%%", active_cov_thr)
+    caption_txt = sprintf("Concordancia de número de copias a nivel de ortogrupo con umbral --cov_threshold = %.1f%% (S. torvum en CV-OOF agrupada; receptoras sin reentrenamiento)", active_cov_thr)
   )
 } else {
   cat("> *No se encontró `transferability_cnv_concordance.tsv` en el directorio de resultados.*\n")
 }
 ```
 
-### Curva de Sensibilidad de `--cov_threshold` (30% a 80%)
+### Curva de Sensibilidad de `--cov_threshold` (`30%` a `95%`)
 
-```{r plot_threshold_sensitivity, fig.width=9.2, fig.height=5.2}
+```{r plot_threshold_sensitivity, fig.width=9.5, fig.height=5.6}
 if (!is.null(df_sens_multi) && nrow(df_sens_multi) > 0) {
   plot_cnv_threshold_sensitivity(
     df_sens = df_sens_multi,
     active_threshold = active_cov_thr,
-    title = "Calibración Empírica del Umbral de Cobertura (--cov_threshold: 30% a 80%)"
+    title = "Calibración Multiespecie de --cov_threshold (30%-95%: Consenso vs. Sin Filtro ML)"
   )
 } else {
   cat("> *No hay datos de sensibilidad disponibles.*\n")
 }
 ```
 
-### Tabla de Calibración (`30%`–`80%`)
+### Tabla de Calibración (`30%`–`95%`)
 
 ```{r table_threshold_sensitivity}
 if (!is.null(df_sens_multi) && nrow(df_sens_multi) > 0) {
@@ -162,7 +162,7 @@ if (!is.null(df_sens_multi) && nrow(df_sens_multi) > 0) {
   if ("Concordancia_Exacta" %in% colnames(df_s_disp)) {
     df_s_disp$Concordancia_Exacta <- round(as.numeric(df_s_disp$Concordancia_Exacta) * 100, 2)
   }
-  for (cc in intersect(c("Spearman_Rho", "Kappa_Cuadratico", "RMSE", "MAE", "Sesgo_Medio"), colnames(df_s_disp))) {
+  for (cc in intersect(c("Spearman_Rho", "Kappa_Cuadratico", "RMSE", "MAE", "Sesgo_Medio", "Min_Cob_Secundaria"), colnames(df_s_disp))) {
     df_s_disp[[cc]] <- round(as.numeric(df_s_disp[[cc]]), 4)
   }
   if ("Spearman_P_Valor" %in% colnames(df_s_disp)) {
@@ -170,7 +170,7 @@ if (!is.null(df_sens_multi) && nrow(df_sens_multi) > 0) {
   }
   make_export_dt(
     df_s_disp,
-    caption_txt = "Barrido de sensibilidad del parámetro --cov_threshold entre 30% y 80% por especie",
+    caption_txt = "Barrido de sensibilidad del parámetro --cov_threshold entre 30% y 95% por especie y régimen",
     page_len = 35
   )
 }

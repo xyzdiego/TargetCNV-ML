@@ -20,13 +20,17 @@
       .replace(/'/g, "&#39;");
   }
 
+  function isPositive(cls) {
+    return cls === "Homologo_Valido" || cls === "TP" || cls === "TRUE_POSITIVE";
+  }
+
   function renderWaterfall(rowNum) {
     const d = wfData.find(function (x) { return x.row === rowNum; }) || wfData[0];
     if (!d) {
       return;
     }
 
-    const badgeCls = d.clase === "TP" ? "badge-tp" : "badge-fp";
+    const badgeCls = isPositive(d.clase) ? "badge-tp" : "badge-fp";
     const safeGene = escapeHtml(d.gene);
     const safeOg = escapeHtml(d.og);
     const safeSeq = escapeHtml(d.seq_id);
@@ -38,7 +42,7 @@
       " | <b>Ortogrupo:</b> <code>" + safeOg + "</code>" +
       " | <b>ID:</b> <code>" + safeSeq + "</code>" +
       " | <b>E[f(X)]:</b> " + d.base.toFixed(3) +
-      " &rarr; <b>P(TP):</b> <b>" + (d.fx * 100).toFixed(2) + "%</b>";
+      " &rarr; <b>P(Hom&oacute;logo V&aacute;lido):</b> <b>" + (d.fx * 100).toFixed(2) + "%</b>";
 
     const ord = d.shaps
       .map(function (v, i) { return { i: i, abs: Math.abs(v) }; })
@@ -65,11 +69,11 @@
 
       const layout = {
         title: {
-          text: "<b>Descomposición Aditiva SHAP: " + d.seq_id + " (" + d.gene + ")</b>",
+          text: "<b>Descomposici\u00f3n Aditiva SHAP: " + d.seq_id + " (" + d.gene + ")</b>",
           font: { size: 14 }
         },
         xaxis: {
-          title: "Contribución sobre probabilidad P(TP)",
+          title: "Contribuci\u00f3n sobre probabilidad P(Hom\u00f3logo V\u00e1lido)",
           range: [-0.1, 1.1]
         },
         margin: { l: 185, r: 45, t: 55, b: 50 }
@@ -84,7 +88,10 @@
     rowSelect.innerHTML = "";
 
     const filtered = wfData.filter(function (d) {
-      return filterValue === "ALL" || d.clase === filterValue;
+      if (filterValue === "ALL") return true;
+      if (filterValue === "Homologo_Valido") return isPositive(d.clase);
+      if (filterValue === "Hit_Espurio") return !isPositive(d.clase);
+      return d.clase === filterValue;
     });
 
     filtered.forEach(function (d) {
@@ -92,7 +99,7 @@
       opt.value = d.row;
       opt.textContent =
         "Fila #" + d.row + " [" + d.clase + "] - " +
-        d.gene + " | " + d.og + " (" + d.seq_id + ") | P(TP)=" +
+        d.gene + " | " + d.og + " (" + d.seq_id + ") | P=" +
         (d.fx * 100).toFixed(1) + "%";
       rowSelect.appendChild(opt);
     });
@@ -132,4 +139,3 @@
     populateDropdown("ALL");
   }, 120);
 })();
-

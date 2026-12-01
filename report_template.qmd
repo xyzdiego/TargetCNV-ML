@@ -1,6 +1,6 @@
 ---
 title: "TargetCNV-ML: Reporte de Inferencia de CNV y Consenso Multimodelo"
-subtitle: "Votación de 7 Modelos, Sensibilidad del Umbral de Cobertura y Matriz de Copias Génicas"
+subtitle: "Votación de 7 Modelos, Sensibilidad del Umbral de Cobertura (30%-95%) y Matriz de Copias Génicas"
 author: "TargetCNV-ML"
 date: today
 format:
@@ -83,7 +83,7 @@ df_transfer    <- read_tsv_safe(params$transferability_benchmark)
 
 ## Resumen de la Inferencia y Consenso de 7 Modelos
 
-Cada secuencia nuclear ensamblada por CAPTUS (`marker_type == NUC`) es clasificada por **7 métodos**: **4 modelos supervisados** (`ElasticNet`, `NaiveBayes`, `SVM_Polinomial`, `Red_Neuronal`), **2 umbrales univariados de Youden** (`pct_recovered`, `pct_identity`) y **1 ensamble heurístico ponderado**. Las secuencias que alcanzan el mínimo de votos requerido se clasifican como `Homologo_Valido` e ingresan al conteo de copias por ortogrupo.
+Cada secuencia nuclear ensamblada por CAPTUS (`marker_type == NUC`) es evaluada por **7 métodos**: **4 modelos supervisados** (`ElasticNet`, `NaiveBayes`, `SVM_Polinomial`, `Red_Neuronal`), **2 umbrales univariados de Youden** (`pct_recovered`, `pct_identity`) y **1 ensamble heurístico ponderado**. Las secuencias que alcanzan el mínimo de votos requerido reciben el veredicto `Homologo_Valido` e ingresan al conteo de copias por ortogrupo; las restantes quedan descartadas como `Hit_Espurio`.
 
 ```{r inference_sources_and_kpis, results="asis"}
 orig_files <- paste(unique(basename(stats::na.omit(c(params$consensus_verdicts, params$cnv_matrix, params$cnv_annotated)))), collapse = ", ")
@@ -94,7 +94,7 @@ if (!is.null(df_consenso) && nrow(df_consenso) > 0) {
   n_total   <- nrow(df_consenso)
   n_samples <- if ("Sample" %in% colnames(df_consenso)) length(unique(df_consenso$Sample)) else 1L
   n_valid   <- sum(df_consenso$Veredicto_Consenso %in% c("Homologo_Valido", "Ortologo_Valido"), na.rm = TRUE)
-  n_noise   <- sum(df_consenso$Veredicto_Consenso == "Ruido_Descartado", na.rm = TRUE)
+  n_spurious <- sum(df_consenso$Veredicto_Consenso %in% c("Hit_Espurio", "Ruido_Descartado"), na.rm = TRUE)
   n_loci    <- if (!is.null(df_matriz_cnv)) nrow(df_matriz_cnv) else 0L
   n_est     <- if (!is.null(df_anotado)) sum(df_anotado$Clasificacion_Copia %in% c("Copia_Principal", "Homologo_Confirmado"), na.rm = TRUE) else 0L
   n_hom     <- if (!is.null(df_anotado)) sum(df_anotado$Clasificacion_Copia == "Homologo_Confirmado", na.rm = TRUE) else 0L
@@ -103,8 +103,8 @@ if (!is.null(df_consenso) && nrow(df_consenso) > 0) {
   cat(paste0(
     '<div class="kpi-grid">',
     sprintf('<div class="kpi-card"><div class="kpi-title">Secuencias Evaluadas</div><div class="kpi-value">%d</div><div class="kpi-sub">En %d muestra(s)</div></div>', n_total, n_samples),
-    sprintf('<div class="kpi-card green"><div class="kpi-title">Homólogos Válidos</div><div class="kpi-value">%d (%.1f%%)</div><div class="kpi-sub">Aceptados por consenso</div></div>', n_valid, 100 * n_valid / n_total),
-    sprintf('<div class="kpi-card red"><div class="kpi-title">Ruido Descartado</div><div class="kpi-value">%d (%.1f%%)</div><div class="kpi-sub">Filtrados por consenso</div></div>', n_noise, 100 * n_noise / n_total),
+    sprintf('<div class="kpi-card green"><div class="kpi-title">Homólogos Válidos</div><div class="kpi-value">%d (%.1f%%)</div><div class="kpi-sub">Aceptados (Homologo_Valido)</div></div>', n_valid, 100 * n_valid / n_total),
+    sprintf('<div class="kpi-card red"><div class="kpi-title">Hits Espurios</div><div class="kpi-value">%d (%.1f%%)</div><div class="kpi-sub">Descartados (Hit_Espurio)</div></div>', n_spurious, 100 * n_spurious / n_total),
     sprintf('<div class="kpi-card purple"><div class="kpi-title">Copias Estimadas</div><div class="kpi-value">%d</div><div class="kpi-sub">%d ortogrupos | %d homólogos adicionales</div></div>', n_est, n_loci, n_hom),
     sprintf('<div class="kpi-card orange"><div class="kpi-title">Fragmentos No Contados</div><div class="kpi-value">%d</div><div class="kpi-sub">Secuencias adicionales &lt; %.1f%%</div></div>', n_noc, cov_thr),
     '</div>\n'
@@ -123,29 +123,45 @@ if (!is.null(df_consenso) && nrow(df_consenso) > 0) {
   df_sum_s <- df_consenso %>% dplyr::count(Sample, Veredicto_Consenso, name = "Secuencias")
   p_bar <- ggplot2::ggplot(df_sum_s, ggplot2::aes(x = Sample, y = Secuencias, fill = Veredicto_Consenso)) +
     ggplot2::geom_col(position = "stack", width = 0.65) +
-    ggplot2::scale_fill_manual(values = c("Homologo_Valido" = "#27ae60", "Ortologo_Valido" = "#27ae60", "Ruido_Descartado" = "#c0392b")) +
+    ggplot2::scale_fill_manual(values = c(
+      "Homologo_Valido"  = "#27ae60",
+      "Ortologo_Valido"  = "#27ae60",
+      "Hit_Espurio"      = "#c0392b",
+      "Ruido_Descartado" = "#c0392b"
+    )) +
     ggplot2::labs(x = "Muestra", y = "Secuencias (NUC)", fill = "Veredicto") +
     ggplot2::theme_bw(base_size = 12) +
     ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 30, hjust = 1))
   plotly::ggplotly(p_bar) %>%
-    plotly::layout(title = list(text = "<b>Secuencias Aceptadas vs. Ruido Descartado por Muestra</b>", x = 0.5), margin = list(t = 65))
+    plotly::layout(title = list(text = "<b>Homólogos Válidos vs. Hits Espurios por Muestra</b>", x = 0.5), margin = list(t = 65))
 }
 ```
 
 ### Distribución de Votos (0 a 7)
 
 ```{r plot_votes_distribution}
-if (!is.null(df_consenso) && "Votos_TP" %in% colnames(df_consenso)) {
-  max_v <- max(c(7L, as.integer(df_consenso$Votos_TP)), na.rm = TRUE)
+vote_col_name <- if (!is.null(df_consenso)) {
+  intersect(c("Votos_Homologo", "Votos_TP"), colnames(df_consenso))[1]
+} else {
+  NA_character_
+}
+if (!is.null(df_consenso) && !is.na(vote_col_name)) {
+  v_vals <- as.integer(df_consenso[[vote_col_name]])
+  max_v <- max(c(7L, v_vals), na.rm = TRUE)
   voter_cols_n <- length(grep("^Pred_", colnames(df_consenso)))
-  if (voter_cols_n > 0L) max_v <- max(voter_cols_n, max(as.integer(df_consenso$Votos_TP), na.rm = TRUE))
+  if (voter_cols_n > 0L) max_v <- max(voter_cols_n, max(v_vals, na.rm = TRUE))
   df_v <- df_consenso %>%
-    dplyr::count(Votos_TP, Veredicto_Consenso, name = "Secuencias") %>%
-    dplyr::mutate(Votos_TP = factor(Votos_TP, levels = seq.int(0L, max_v)))
-  p_v <- ggplot2::ggplot(df_v, ggplot2::aes(x = Votos_TP, y = Secuencias, fill = Veredicto_Consenso)) +
+    dplyr::mutate(Votos = factor(as.integer(.data[[vote_col_name]]), levels = seq.int(0L, max_v))) %>%
+    dplyr::count(Votos, Veredicto_Consenso, name = "Secuencias")
+  p_v <- ggplot2::ggplot(df_v, ggplot2::aes(x = Votos, y = Secuencias, fill = Veredicto_Consenso)) +
     ggplot2::geom_col(width = 0.65) +
-    ggplot2::scale_fill_manual(values = c("Homologo_Valido" = "#27ae60", "Ortologo_Valido" = "#27ae60", "Ruido_Descartado" = "#c0392b")) +
-    ggplot2::labs(x = "Votos Positivos (TP)", y = "Secuencias", fill = "Veredicto") +
+    ggplot2::scale_fill_manual(values = c(
+      "Homologo_Valido"  = "#27ae60",
+      "Ortologo_Valido"  = "#27ae60",
+      "Hit_Espurio"      = "#c0392b",
+      "Ruido_Descartado" = "#c0392b"
+    )) +
+    ggplot2::labs(x = "Votos a favor de Homólogo Válido", y = "Secuencias", fill = "Veredicto") +
     ggplot2::theme_bw(base_size = 12)
   plotly::ggplotly(p_v) %>%
     plotly::layout(title = list(text = sprintf("<b>Distribución de Votos Acumulados por Secuencia (0 a %d)</b>", max_v), x = 0.5), margin = list(t = 65))
@@ -160,19 +176,20 @@ if (!is.null(df_consenso)) {
   if (length(voter_cols) > 0) {
     df_voters <- lapply(voter_cols, function(col_m) {
       vals <- as.character(df_consenso[[col_m]])
+      is_pos <- vals %in% c("Homologo_Valido", "Ortologo_Valido", "TRUE_POSITIVE", "TP")
       data.frame(
         Modelo = sub("^Pred_(ML_|Youden_|Ens_)?", "", col_m),
-        TP_Positivos = sum(vals == "TP", na.rm = TRUE),
-        FP_Descartados = sum(vals == "FP", na.rm = TRUE),
+        Homologo_Valido = sum(is_pos, na.rm = TRUE),
+        Hit_Espurio = sum(!is_pos & !is.na(vals)),
         stringsAsFactors = FALSE
       )
     }) %>%
       dplyr::bind_rows() %>%
-      tidyr::pivot_longer(cols = c("TP_Positivos", "FP_Descartados"), names_to = "Decision", values_to = "Conteo")
+      tidyr::pivot_longer(cols = c("Homologo_Valido", "Hit_Espurio"), names_to = "Decision", values_to = "Conteo")
     p_mod <- ggplot2::ggplot(df_voters, ggplot2::aes(x = reorder(Modelo, Conteo), y = Conteo, fill = Decision)) +
       ggplot2::geom_col(position = "dodge", width = 0.68) +
       ggplot2::coord_flip() +
-      ggplot2::scale_fill_manual(values = c("TP_Positivos" = "#2980b9", "FP_Descartados" = "#95a5a6")) +
+      ggplot2::scale_fill_manual(values = c("Homologo_Valido" = "#2980b9", "Hit_Espurio" = "#95a5a6")) +
       ggplot2::labs(x = "Modelo Votante", y = "Secuencias", fill = "Voto") +
       ggplot2::theme_bw(base_size = 12)
     plotly::ggplotly(p_mod) %>%
@@ -187,7 +204,7 @@ if (!is.null(df_consenso)) {
 if (!is.null(df_consenso)) {
   cols_show <- intersect(
     c("Sample", "Locus_Ortogrupo", "ID_Secuencia", "pct_recovered", "pct_identity", "score", "wscore",
-      grep("^Pred_", colnames(df_consenso), value = TRUE), "Votos_TP", "Proporcion_Acuerdo", "Veredicto_Consenso"),
+      grep("^Pred_", colnames(df_consenso), value = TRUE), "Votos_Homologo", "Votos_TP", "Proporcion_Acuerdo", "Veredicto_Consenso"),
     colnames(df_consenso)
   )
   make_export_dt(df_consenso[, cols_show, drop = FALSE], caption_txt = "Votación de los 7 modelos por secuencia")
@@ -196,19 +213,19 @@ if (!is.null(df_consenso)) {
 
 :::
 
-## Regla de Cobertura y Calibración Empírica (`30%` a `80%`)
+## Regla de Cobertura y Calibración Empírica (`30%` a `95%`)
 
 Para controlar la sobrestimación por contigs fragmentados, las secuencias `Homologo_Valido` se ordenan por cobertura descendente (`pct_recovered`) dentro de cada muestra y ortogrupo: la primera secuencia se registra como `Copia_Principal`, los hits adicionales con `pct_recovered >= cov_threshold` se contabilizan como `Homologo_Confirmado`, y los fragmentos adicionales por debajo del umbral quedan como `No_Contado`.
 
 <div class="note-box">
-**Alcance e interpretación de la regla de cobertura.** La curva de sensibilidad incluida a continuación evalúa empíricamente la estabilidad del conteo de copias entre $30\%$ y $80\%$ (con calibración frente a $\text{CNV}^{\text{real}}_{\text{OG}}$ cuando existen etiquetas espaciales o conteos de referencia). Aun con dicha calibración, dos fragmentos no solapantes de un mismo gen que superen individualmente el umbral podrían contabilizarse por separado cuando no se dispone de coordenadas de alineamiento sobre el exón o dominio específico de la sonda.
+**Alcance e interpretación de la regla de cobertura.** La curva de sensibilidad incluida a continuación evalúa empíricamente el conteo de copias entre $30\%$ y $95\%$, abarcando tanto la zona de fragmentación ($30\%$–$80\%$) como el codo superior ($>80\%$) donde el umbral comienza a descartar copias secundarias válidas. Aun con dicha calibración, dos fragmentos no solapantes de un mismo gen que superen individualmente el umbral podrían contabilizarse por separado cuando no se dispone de coordenadas de alineamiento sobre el exón o dominio específico de la sonda.
 </div>
 
 ::: {.panel-tabset}
 
-### Sensibilidad de `--cov_threshold` (`30%`–`80%`)
+### Sensibilidad de `--cov_threshold` (`30%`–`95%`)
 
-```{r plot_cov_sensitivity, fig.width=8.2, fig.height=4.8}
+```{r plot_cov_sensitivity, fig.width=8.5, fig.height=5.0}
 if (!is.null(df_sens) && nrow(df_sens) > 0) {
   plot_cnv_threshold_sensitivity(df_sens, active_threshold = cov_thr)
 } else {
@@ -240,7 +257,7 @@ if (!is.null(df_anotado) && "Clasificacion_Copia" %in% colnames(df_anotado)) {
 ```{r table_annotated}
 if (!is.null(df_anotado)) {
   cols_ann <- intersect(
-    c("Sample", "Locus_Ortogrupo", "ID_Secuencia", "pct_recovered", "pct_identity", "score", "wscore", "Votos_TP", "Clasificacion_Copia"),
+    c("Sample", "Locus_Ortogrupo", "ID_Secuencia", "pct_recovered", "pct_identity", "score", "wscore", "Votos_Homologo", "Votos_TP", "Clasificacion_Copia"),
     colnames(df_anotado)
   )
   make_export_dt(df_anotado[, cols_ann, drop = FALSE], caption_txt = "Clasificación de copias por secuencia válida")
@@ -253,7 +270,7 @@ if (!is.null(df_anotado)) {
 if (!is.null(df_conc) && nrow(df_conc) > 0) {
   make_export_dt(df_conc, caption_txt = "Concordancia de número de copias a nivel de ortogrupo (Spearman rho, Kappa cuadrático ponderado, RMSE y concordancia exacta)", page_len = 10)
 } else if (!is.null(df_sens) && nrow(df_sens) > 0) {
-  make_export_dt(df_sens, caption_txt = "Barrido de sensibilidad del parámetro --cov_threshold (30% a 80%)", page_len = 15)
+  make_export_dt(df_sens, caption_txt = "Barrido de sensibilidad del parámetro --cov_threshold (30% a 95%)", page_len = 15)
 }
 ```
 

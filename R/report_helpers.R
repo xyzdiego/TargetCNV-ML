@@ -8,7 +8,6 @@ read_tsv_safe <- function(path_str) {
   }
 }
 
-# Carga la tabla de fuentes genómicas y citas bibliográficas (sources_citations.tsv).
 load_sources_citations <- function(sources_param = "", proj_root = ".") {
   cand <- c(
     if (!is.null(sources_param) && nzchar(trimws(sources_param))) c(sources_param, file.path(proj_root, sources_param)),
@@ -47,7 +46,7 @@ render_sources_box_html <- function(sources_df,
     paste0(
       sprintf('<div class="%s">', box_class),
       sprintf('<b>Fuente del Genoma de Referencia:</b> %s<br>', as.character(hit$genome_source[1])),
-      sprintf('<b>Fuente de Homología y Datos Génicos:</b> %s<br>', as.character(hit$homology_source[1])),
+      sprintf('<b>Fuente de Homolog\u00eda y Datos G\u00e9nicos:</b> %s<br>', as.character(hit$homology_source[1])),
       sprintf('<b>Archivos de Origen:</b> <code>%s</code>', origin_files),
       '</div>\n'
     )
@@ -56,7 +55,6 @@ render_sources_box_html <- function(sources_df,
   }
 }
 
-# Índice compuesto con mayor peso en control de FDR (45%) para contrastar Balanceado vs. Desbalanceado.
 compute_global_fdr_score <- function(df_row) {
   fdr_v  <- suppressWarnings(as.numeric(df_row$FDR[1]))
   f1_v   <- suppressWarnings(as.numeric(df_row$F1_Score[1]))
@@ -99,7 +97,6 @@ make_export_dt <- function(df, caption_txt = NULL, page_len = 20) {
   )
 }
 
-# Tabla DT de benchmark con marca '*' cuando el escenario alternativo reduce FDR o sube el índice global.
 format_benchmark_dt <- function(df,
                                 other_df = NULL,
                                 current_scen = "Balanceado",
@@ -108,7 +105,7 @@ format_benchmark_dt <- function(df,
   if (is.null(df) || nrow(df) == 0) return(NULL)
 
   fmt_fdr_pct <- function(val) {
-    if (length(val) == 0 || is.na(val)) "Sin pred. TP (NA)" else sprintf("%.2f%%", as.numeric(val) * 100)
+    if (length(val) == 0 || is.na(val)) "Sin pred. positiva (NA)" else sprintf("%.2f%%", as.numeric(val) * 100)
   }
 
   df_display  <- df
@@ -158,12 +155,12 @@ format_benchmark_dt <- function(df,
           df_display$Modelo[i] <- paste0(m_name, " *")
           flagged_vec[i] <- TRUE
           comp_notes[i] <- sprintf(
-            "* Mejor en %s (FDR: %s vs %s | Índice: %.3f vs %.3f)",
+            "* Mejor en %s (FDR: %s vs %s | \u00cdndice: %.3f vs %.3f)",
             other_scen, fmt_fdr_pct(fdr_other), fmt_fdr_pct(fdr_curr), score_other, score_curr
           )
         } else if (isTRUE(curr_is_better)) {
           comp_notes[i] <- sprintf(
-            "Óptimo en %s (FDR: %s vs %s | Índice: %.3f vs %.3f)",
+            "\u00d3ptimo en %s (FDR: %s vs %s | \u00cdndice: %.3f vs %.3f)",
             current_scen, fmt_fdr_pct(fdr_curr), fmt_fdr_pct(fdr_other), score_curr, score_other
           )
         } else {
@@ -275,7 +272,7 @@ build_interactive_benchmark_plotly <- function(df_bench,
     list(col = "Exactitud",            label = "Exactitud (Accuracy)", color = "#16a085"),
     list(col = "Sensibilidad",         label = "Sensibilidad (TPR)",   color = "#d35400"),
     list(col = "Especificidad",        label = "Especificidad (TNR)",  color = "#2c3e50"),
-    list(col = "Precision",            label = "Precisión (PPV)",      color = "#f39c12"),
+    list(col = "Precision",            label = "Precisi\u00f3n (PPV)", color = "#f39c12"),
     list(col = "FDR",                  label = "FDR (Falsos Pos.)",    color = "#c0392b"),
     list(col = "MCC",                  label = "MCC (Matthews)",       color = "#7f8c8d")
   )
@@ -306,11 +303,11 @@ build_interactive_benchmark_plotly <- function(df_bench,
   }
 
   buttons_list <- list(
-    list(method = "restyle", args = list("visible", as.list(rep(TRUE, n_m))), label = "Vista General (Todas las Métricas)"),
+    list(method = "restyle", args = list("visible", as.list(rep(TRUE, n_m))), label = "Vista General (Todas las M\u00e9tricas)"),
     list(
       method = "restyle",
       args = list("visible", as.list(sapply(avail_info, function(x) x$col %in% c("F1_Score", "ROC_AUC", "Exactitud", "Precision", "Sensibilidad", "Especificidad", "FDR")))),
-      label = "7 Métricas Clásicas"
+      label = "7 M\u00e9tricas Cl\u00e1sicas"
     )
   )
 
@@ -327,7 +324,7 @@ build_interactive_benchmark_plotly <- function(df_bench,
       title = list(
         text = paste0(
           "<b>Benchmark (", view_label, " - Ordenado por ROC-AUC): ", context_title, "</b><br>",
-          "<sup>Seleccione métricas en el menú superior o active/desactive series desde la leyenda inferior</sup>"
+          "<sup>Seleccione m\u00e9tricas en el men\u00fa superior o active/desactive series desde la leyenda inferior</sup>"
         ),
         x = 0.5
       ),
@@ -340,7 +337,6 @@ build_interactive_benchmark_plotly <- function(df_bench,
     )
 }
 
-# Carga en modo solo lectura los artefactos de 02_train_models.R sin entrenar ni escribir en models_dir.
 load_readonly_training_artifacts <- function(models_dir, data_file) {
   datos <- if (!is.null(data_file) && nzchar(data_file) && file.exists(data_file)) {
     if (grepl("\\.rds$", data_file, ignore.case = TRUE)) readRDS(data_file) else utils::read.delim(data_file, stringsAsFactors = FALSE)
@@ -365,7 +361,11 @@ load_readonly_training_artifacts <- function(models_dir, data_file) {
     datos %>%
       dplyr::filter(!is.na(Validacion_Espacial)) %>%
       dplyr::mutate(
-        Clase = factor(ifelse(Validacion_Espacial %in% c("TRUE_POSITIVE", "TP"), "TP", "FP"), levels = c("TP", "FP")),
+        Clase = factor(
+          ifelse(Validacion_Espacial %in% c("Homologo_Valido", "Ortologo_Valido", "TRUE_POSITIVE", "TP"),
+                 "Homologo_Valido", "Hit_Espurio"),
+          levels = c("Homologo_Valido", "Hit_Espurio")
+        ),
         dplyr::across(dplyr::all_of(pred_cols), ~ as.numeric(as.character(.x)))
       ) %>%
       dplyr::filter(stats::complete.cases(dplyr::select(., dplyr::all_of(pred_cols)))) %>%
@@ -426,7 +426,10 @@ load_readonly_training_artifacts <- function(models_dir, data_file) {
           mat <- matrix(
             c(bench_df$TP[i], bench_df$FN[i], bench_df$FP[i], bench_df$TN[i]),
             nrow = 2, byrow = FALSE,
-            dimnames = list(Prediccion = c("TP", "FP"), Referencia = c("TP", "FP"))
+            dimnames = list(
+              Prediccion = c("Homologo_Valido", "Hit_Espurio"),
+              Referencia = c("Homologo_Valido", "Hit_Espurio")
+            )
           )
           cms[[mn]] <- as.table(mat)
         }
@@ -460,7 +463,7 @@ load_readonly_training_artifacts <- function(models_dir, data_file) {
 
 render_top6_summary_cms_grid <- function(bench_df, all_cms, scen_txt = "Escenario Balanceado") {
   if (is.null(bench_df) || length(all_cms) == 0) {
-    cat("> *No hay matrices de confusión disponibles para este escenario.*\n")
+    cat("> *No hay matrices de confusi\u00f3n disponibles para este escenario.*\n")
     return(invisible(NULL))
   }
 
@@ -470,7 +473,7 @@ render_top6_summary_cms_grid <- function(bench_df, all_cms, scen_txt = "Escenari
     pal   <- get_model_color_palette(m_name)
     acc_m <- sum(diag(tab_m)) / sum(tab_m)
     row_i <- bench_df %>% dplyr::filter(Modelo == m_name)
-    role_prefix <- if (grepl("^Youden_", m_name)) "Top Youden: " else if (m_name == "Weighted_Heuristic") "Heurístico: " else "Top ML: "
+    role_prefix <- if (grepl("^Youden_", m_name)) "Top Youden: " else if (m_name == "Weighted_Heuristic") "Heur\u00edstico: " else "Top ML: "
     sub_txt <- if (nrow(row_i) > 0) {
       sprintf("ROC-AUC: %.3f | F1: %.3f | Acc: %.1f%% | FDR: %.1f%%", row_i$ROC_AUC[1], row_i$F1_Score[1], acc_m * 100, row_i$FDR[1] * 100)
     } else {
@@ -481,7 +484,7 @@ render_top6_summary_cms_grid <- function(bench_df, all_cms, scen_txt = "Escenari
 
   title_banner <- cowplot::ggdraw() +
     cowplot::draw_label(
-      sprintf("Resumen de Matrices Clave (%s): Top 2 Youden + Heurístico + Top 3 ML", scen_txt),
+      sprintf("Resumen de Matrices Clave (%s): Top 2 Youden + Heur\u00edstico + Top 3 ML", scen_txt),
       fontface = "bold", size = 13.5, color = "#2c3e50"
     )
   grid_body <- cowplot::plot_grid(plotlist = plot_list, ncol = 2, align = "hv")
@@ -503,7 +506,7 @@ render_single_model_diagnostics <- function(mod_name,
     fdr_txt <- if (is.na(row_m$FDR[1])) "NA" else sprintf("%.2f%%", row_m$FDR[1] * 100)
     prec_txt <- if (is.na(row_m$Precision[1])) "NA" else sprintf("%.2f%%", row_m$Precision[1] * 100)
     cat(sprintf(
-      "<div class='model-badge' style='background-color:%s;'>%s (%s): F1: %.3f | ROC-AUC: %.3f | Exactitud Bal.: %.2f%% | Sensibilidad: %.2f%% | Especificidad: %.2f%% | Precisión: %s | FDR: %s</div>\n\n",
+      "<div class='model-badge' style='background-color:%s;'>%s (%s): F1: %.3f | ROC-AUC: %.3f | Exactitud Bal.: %.2f%% | Sensibilidad: %.2f%% | Especificidad: %.2f%% | Precisi\u00f3n: %s | FDR: %s</div>\n\n",
       pal$high, mod_name, scen_label,
       row_m$F1_Score[1], row_m$ROC_AUC[1],
       row_m$Exactitud_Balanceada[1] * 100,
@@ -517,7 +520,7 @@ render_single_model_diagnostics <- function(mod_name,
   p_cm <- if (!is.null(tab_cm)) {
     acc_val <- sum(diag(tab_cm)) / sum(tab_cm)
     plot_confusion_matrix(
-      tab_cm, title = paste("Matriz de Confusión:", mod_name),
+      tab_cm, title = paste("Matriz de Confusi\u00f3n:", mod_name),
       subtitle = sprintf("%s (Exactitud: %.2f%%)", scen_label, acc_val * 100),
       high_color = pal$high, low_color = pal$low
     )
@@ -537,7 +540,7 @@ render_single_model_diagnostics <- function(mod_name,
       p_imp <- plot_model_varimp(model_obj = mod_obj, df_data = df_ml_report, model_name = paste0(mod_name, " (", scen_label, ")"), high_color = pal$high)
     }
   } else if (mod_name == "Weighted_Heuristic" && !is.null(heuristic_model)) {
-    p_imp <- plot_model_varimp(model_obj = heuristic_model$weights, model_name = "Pesos del Modelo Heurístico", high_color = pal$high)
+    p_imp <- plot_model_varimp(model_obj = heuristic_model$weights, model_name = "Pesos del Modelo Heur\u00edstico", high_color = pal$high)
   } else if (grepl("^Youden_", mod_name) && !is.null(youden_thresholds)) {
     var_y <- sub("^Youden_", "", mod_name)
     vec_y <- stats::setNames(ifelse(names(youden_thresholds) == var_y, 100, 0), names(youden_thresholds))
@@ -567,7 +570,7 @@ render_single_model_extra <- function(mod_name, models_list, scen_label = "Escen
     tryCatch({
       rpart.plot::rpart.plot(
         mod_obj$finalModel, type = 3, extra = 104, under = TRUE, faclen = 0, cex = 0.85,
-        main = sprintf("Árbol de Decisión CART (%s)", scen_label),
+        main = sprintf("\u00c1rbol de Decisi\u00f3n CART (%s)", scen_label),
         box.palette = c("#27ae60", "#e74c3c")
       )
     }, error = function(e) {})
@@ -576,28 +579,27 @@ render_single_model_extra <- function(mod_name, models_list, scen_label = "Escen
   if (mod_name == "Red_Neuronal_Bag" && !is.null(mod_obj$finalModel)) {
     n_nets <- if (!is.null(mod_obj$finalModel$model)) length(mod_obj$finalModel$model) else NA
     topo_str <- if (!is.null(mod_obj$finalModel$model[[1]]$n)) paste(mod_obj$finalModel$model[[1]]$n, collapse = " - ") else "4 - size - 1"
-    cat(sprintf("Parámetros de Red_Neuronal_Bag (avNNet - %s): sub-redes = %s | topología = %s | size = %s | decay = %.4g\n",
+    cat(sprintf("Par\u00e1metros de Red_Neuronal_Bag (avNNet - %s): sub-redes = %s | topolog\u00eda = %s | size = %s | decay = %.4g\n",
                 scen_label, as.character(n_nets), topo_str, as.character(mod_obj$bestTune$size), as.numeric(mod_obj$bestTune$decay)))
   } else if (mod_name == "Red_Neuronal" && !is.null(mod_obj$finalModel)) {
     topo_str <- if (!is.null(mod_obj$finalModel$n)) paste(mod_obj$finalModel$n, collapse = " - ") else "4 - size - 1"
-    cat(sprintf("Parámetros de Red_Neuronal (nnet - %s): topología = %s | size = %s | decay = %.4g\n",
+    cat(sprintf("Par\u00e1metros de Red_Neuronal (nnet - %s): topolog\u00eda = %s | size = %s | decay = %.4g\n",
                 scen_label, topo_str, as.character(mod_obj$bestTune$size), as.numeric(mod_obj$bestTune$decay)))
   } else if (inherits(mod_obj, "caretStack")) {
     cat(sprintf("\nResumen del Meta-Modelo GLM Stacking (%s):\n", scen_label))
     print(mod_obj)
   } else if (mod_name == "ElasticNet" && !is.null(mod_obj$bestTune)) {
-    cat(sprintf("\nHiperparámetros óptimos Elastic Net (%s): alpha = %.4g | lambda = %.4g\n", scen_label, mod_obj$bestTune$alpha, mod_obj$bestTune$lambda))
+    cat(sprintf("\nHiperpar\u00e1metros \u00f3ptimos Elastic Net (%s): alpha = %.4g | lambda = %.4g\n", scen_label, mod_obj$bestTune$alpha, mod_obj$bestTune$lambda))
     print(stats::coef(mod_obj$finalModel, s = mod_obj$bestTune$lambda))
   } else if (mod_name == "LDA" && !is.null(mod_obj$finalModel$scaling)) {
     cat(sprintf("\nCoeficientes discriminantes lineales LD1 (%s):\n", scen_label))
     print(mod_obj$finalModel$scaling)
   } else if (!is.null(mod_obj$bestTune)) {
-    cat(sprintf("\nHiperparámetros seleccionados en validación cruzada para %s (%s):\n", mod_name, scen_label))
+    cat(sprintf("\nHiperpar\u00e1metros seleccionados en validaci\u00f3n cruzada para %s (%s):\n", mod_name, scen_label))
     print(mod_obj$bestTune)
   }
 }
 
-# Genera las subpestañas de diagnóstico por modelo dentro de training_report.qmd.
 build_all_model_tabs_markdown <- function(scenario = c("balanced", "unbalanced"), tr_art) {
   scenario <- match.arg(scenario)
   bench_df    <- if (scenario == "balanced") tr_art$bench_bal else tr_art$bench_unbal
@@ -619,7 +621,7 @@ build_all_model_tabs_markdown <- function(scenario = c("balanced", "unbalanced")
 
   bt3 <- strrep("`", 3)
   child_chunks <- sprintf(
-    "#### Resumen: Top 6 (2 Youden + Heurístico + 3 ML)\n\n%s{r top6_%s, fig.width=10, fig.height=10.2, echo=FALSE, warning=FALSE, message=FALSE}\nrender_top6_summary_cms_grid(bench_df, all_cms, scen_txt)\n%s\n",
+    "#### Resumen: Top 6 (2 Youden + Heur\u00edstico + 3 ML)\n\n%s{r top6_%s, fig.width=10, fig.height=10.2, echo=FALSE, warning=FALSE, message=FALSE}\nrender_top6_summary_cms_grid(bench_df, all_cms, scen_txt)\n%s\n",
     bt3, scenario, bt3
   )
 
@@ -637,7 +639,6 @@ build_all_model_tabs_markdown <- function(scenario = c("balanced", "unbalanced")
   cat(res_md, sep = "\n")
 }
 
-# Incrusta los registros SHAP serializados y assets/waterfall.js en el HTML del reporte.
 render_shap_waterfall_html <- function(shap_obj, df_ml_report, proj_root = ".") {
   if (is.null(shap_obj) || is.null(df_ml_report)) {
     cat("> *No hay valores SHAP disponibles para construir el explorador individual.*\n")
@@ -699,8 +700,8 @@ render_shap_waterfall_html <- function(shap_obj, df_ml_report, proj_root = ".") 
     '<div><label for="wf-class-filter" style="font-weight:bold; margin-right:6px;">Filtrar por Clase Real:</label>',
     '<select id="wf-class-filter" style="padding:6px 10px; border-radius:5px; border:1px solid #bdc3c7;">',
     '<option value="ALL">Todas las filas (', n_rows, ')</option>',
-    '<option value="TP">Solo TP (Verdaderos Positivos)</option>',
-    '<option value="FP">Solo FP (Falsos Positivos)</option></select></div>',
+    '<option value="Homologo_Valido">Solo Hom\u00f3logo V\u00e1lido</option>',
+    '<option value="Hit_Espurio">Solo Hit Espurio</option></select></div>',
     '<div style="flex-grow:1;"><label for="wf-row-select" style="font-weight:bold; margin-right:6px;">Seleccionar Fila / Gen:</label>',
     '<select id="wf-row-select" style="padding:6px 10px; border-radius:5px; border:1px solid #bdc3c7; width:100%; max-width:540px;"></select></div>',
     '<div><button id="wf-prev-btn" type="button" style="padding:6px 12px; border-radius:5px; border:1px solid #2c3e50; background:#fff; cursor:pointer; font-weight:bold;">Anterior</button> ',
@@ -719,21 +720,21 @@ render_species_cms_grid <- function(res_sp, mode = c("top6", "thesis9", "top3_f1
   bench_df <- res_sp$bal$benchmark
   all_cms  <- res_sp$bal$cms
   sp_name  <- res_sp$info$short_name
-  sc_label <- if (res_sp$info$genome_scale == "chromosome") "Escala Cromosómica" else "Escala de Contigs"
+  sc_label <- if (res_sp$info$genome_scale == "chromosome") "Escala Cromos\u00f3mica" else "Escala de Contigs"
 
   if (is.null(bench_df) || length(all_cms) == 0) {
-    cat("> *No hay matrices de confusión disponibles para esta especie.*\n")
+    cat("> *No hay matrices de confusi\u00f3n disponibles para esta especie.*\n")
     return(invisible(NULL))
   }
 
   if (mode == "top6") {
     selected_mods <- intersect(get_top6_summary_models(bench_df), names(all_cms))
     n_cols <- 2
-    banner_txt <- sprintf("Resumen de Matrices Clave en %s (%s): Top 2 Youden + Heurístico + Top 3 ML", sp_name, sc_label)
+    banner_txt <- sprintf("Resumen de Matrices Clave en %s (%s): Top 2 Youden + Heur\u00edstico + Top 3 ML", sp_name, sc_label)
   } else if (mode == "thesis9") {
     selected_mods <- intersect(get_thesis_9_models(bench_df), names(all_cms))
     n_cols <- 3
-    banner_txt <- sprintf("Transferencia en %s (%s): 9 Modelos Estandarizados (Cortes Empíricos, ML y Stacking)", sp_name, sc_label)
+    banner_txt <- sprintf("Transferencia en %s (%s): 9 Modelos Estandarizados (Cortes Emp\u00edricos, ML y Stacking)", sp_name, sc_label)
   } else {
     ml_only <- bench_df %>%
       dplyr::filter(!grepl("^Youden_", Modelo) & !Modelo %in% c("Weighted_Heuristic", "Ensamble_Stacking", "Consenso_7_Modelos")) %>%
@@ -777,7 +778,7 @@ render_single_transfer_model <- function(res_sp, mod_name) {
     fdr_txt <- if (is.na(row_m$FDR[1])) "NA" else sprintf("%.2f%%", row_m$FDR[1] * 100)
     prec_txt <- if (is.na(row_m$Precision[1])) "NA" else sprintf("%.2f%%", row_m$Precision[1] * 100)
     cat(sprintf(
-      "<div class='model-badge' style='background-color:%s;'>%s en %s: F1: %.3f | ROC-AUC: %.3f | Exactitud: %.2f%% | Exactitud Bal.: %.2f%% | Sensibilidad: %.2f%% | Especificidad: %.2f%% | Precisión: %s | FDR: %s</div>\n\n",
+      "<div class='model-badge' style='background-color:%s;'>%s en %s: F1: %.3f | ROC-AUC: %.3f | Exactitud: %.2f%% | Exactitud Bal.: %.2f%% | Sensibilidad: %.2f%% | Especificidad: %.2f%% | Precisi\u00f3n: %s | FDR: %s</div>\n\n",
       pal$high, mod_name, sp_name,
       row_m$F1_Score[1], row_m$ROC_AUC[1],
       row_m$Exactitud[1] * 100, row_m$Exactitud_Balanceada[1] * 100,
@@ -790,7 +791,7 @@ render_single_transfer_model <- function(res_sp, mod_name) {
   p_cm <- if (!is.null(tab_cm)) {
     acc_val <- sum(diag(tab_cm)) / sum(tab_cm)
     plot_confusion_matrix(
-      tab_cm, title = paste0("Matriz de Confusión: ", mod_name),
+      tab_cm, title = paste0("Matriz de Confusi\u00f3n: ", mod_name),
       subtitle = sprintf("%s (Exactitud: %.2f%%)", sp_name, acc_val * 100),
       high_color = pal$high, low_color = pal$low
     )
@@ -824,9 +825,9 @@ build_species_model_tabs_markdown <- function(sp_key, transfer_results) {
 
   bt3 <- strrep("`", 3)
   child_chunks <- c(
-    sprintf("##### Resumen: Top 6 (2 Youden + Heurístico + 3 ML)\n\n%s{r top6_%s, fig.width=10, fig.height=10.2, echo=FALSE, warning=FALSE, message=FALSE}\nrender_species_cms_grid(res_sp, 'top6')\n%s\n", bt3, sp_key, bt3),
-    sprintf("##### Resumen Tesis: 9 Modelos Estándar (3x3)\n\n%s{r thesis9_%s, fig.width=11, fig.height=10.5, echo=FALSE, warning=FALSE, message=FALSE}\nrender_species_cms_grid(res_sp, 'thesis9')\n%s\n", bt3, sp_key, bt3),
-    sprintf("##### Top 3 ML Específicos (F1-Score)\n\n%s{r top3f1_%s, fig.width=10.5, fig.height=4.3, echo=FALSE, warning=FALSE, message=FALSE}\nrender_species_cms_grid(res_sp, 'top3_f1')\n%s\n", bt3, sp_key, bt3)
+    sprintf("##### Resumen: Top 6 (2 Youden + Heur\u00edstico + 3 ML)\n\n%s{r top6_%s, fig.width=10, fig.height=10.2, echo=FALSE, warning=FALSE, message=FALSE}\nrender_species_cms_grid(res_sp, 'top6')\n%s\n", bt3, sp_key, bt3),
+    sprintf("##### Resumen Tesis: 9 Modelos Est\u00e1ndar (3x3)\n\n%s{r thesis9_%s, fig.width=11, fig.height=10.5, echo=FALSE, warning=FALSE, message=FALSE}\nrender_species_cms_grid(res_sp, 'thesis9')\n%s\n", bt3, sp_key, bt3),
+    sprintf("##### Top 3 ML Espec\u00edficos (F1-Score)\n\n%s{r top3f1_%s, fig.width=10.5, fig.height=4.3, echo=FALSE, warning=FALSE, message=FALSE}\nrender_species_cms_grid(res_sp, 'top3_f1')\n%s\n", bt3, sp_key, bt3)
   )
 
   for (idx in seq_along(ordered_models)) {
@@ -878,11 +879,11 @@ build_multispecies_comparison_plotly <- function(df_multiespecie_all) {
     vis_v <- rep(FALSE, length(metrics_comp) * length(sp_groups))
     idx_start <- (m_idx - 1) * length(sp_groups) + 1
     vis_v[idx_start:(idx_start + length(sp_groups) - 1)] <- TRUE
-    list(method = "restyle", args = list("visible", as.list(vis_v)), label = paste("Métrica:", metrics_comp[m_idx]))
+    list(method = "restyle", args = list("visible", as.list(vis_v)), label = paste("M\u00e9trica:", metrics_comp[m_idx]))
   })
 
   fig_comp %>% plotly::layout(
-    title = list(text = "<b>Comparativa Inter-Especie según Escala Estructural del Genoma</b>", x = 0.5),
+    title = list(text = "<b>Comparativa Inter-Especie seg\u00fan Escala Estructural del Genoma</b>", x = 0.5),
     barmode = "group",
     xaxis = list(title = "Puntaje (0 a 1)", range = c(0, 1.08)),
     yaxis = list(title = ""),
@@ -892,12 +893,11 @@ build_multispecies_comparison_plotly <- function(df_multiespecie_all) {
   )
 }
 
-# Ensambla las pestañas multiespecie de solo lectura para transferability_report.qmd.
 render_transfer_multispecies_tabs <- function(transfer_results, df_multiespecie_all = NULL) {
   if (is.null(transfer_results) || length(transfer_results) == 0) {
     cat(paste0(
       '<div class="missing-alert">',
-      '<b>No se encontraron resultados precomputados de transferencia filogenética.</b><br>',
+      '<b>No se encontraron resultados precomputados de transferencia filogen\u00e9tica.</b><br>',
       'Ejecute primero <code>./targetcnv.sh transfer</code> (o <code>Rscript scripts/04_evaluate_transferability.R</code>) ',
       'para evaluar los modelos entrenados y generar los archivos en <code>results/</code>.',
       '</div>\n'
@@ -916,19 +916,19 @@ render_transfer_multispecies_tabs <- function(transfer_results, df_multiespecie_
     res_sp   <- transfer_results[[sp_key]]
     sp_info  <- res_sp$info
     is_chr   <- (sp_info$genome_scale == "chromosome")
-    sc_short <- if (is_chr) "Escala Cromosómica" else "Escala de Contigs"
+    sc_short <- if (is_chr) "Escala Cromos\u00f3mica" else "Escala de Contigs"
     box_cls  <- if (is_chr) "genome-arch-box" else "genome-arch-box contig"
     badge_cl <- if (is_chr) "chr" else "ctg"
 
     df_c   <- res_sp$bal$df_clean
     n_tot  <- nrow(df_c)
-    n_tp   <- sum(df_c$Clase_Real == "TP", na.rm = TRUE)
-    n_fp   <- sum(df_c$Clase_Real == "FP", na.rm = TRUE)
-    pct_tp <- round((n_tp / max(1, n_tot)) * 100, 1)
-    pct_fp <- round((n_fp / max(1, n_tot)) * 100, 1)
+    n_hom  <- sum(df_c$Clase_Real %in% c("Homologo_Valido", "TP"), na.rm = TRUE)
+    n_esp  <- sum(!df_c$Clase_Real %in% c("Homologo_Valido", "TP"), na.rm = TRUE)
+    pct_h  <- round((n_hom / max(1, n_tot)) * 100, 1)
+    pct_e  <- round((n_esp / max(1, n_tot)) * 100, 1)
 
     bridge_txt <- if (!is_chr && !is.null(sp_info$n_ogs_captus) && !is.na(sp_info$n_ogs_captus)) {
-      sprintf(" | Cobertura Tabla Puente OG_ID <-> HOG_ID: <b>%d de %d OGs</b>", sp_info$n_ogs_bridge, sp_info$n_ogs_captus)
+      sprintf(" | Cobertura Tabla Puente 1:N OG_ID <-> HOG_ID: <b>%d de %d OGs</b>", sp_info$n_ogs_bridge, sp_info$n_ogs_captus)
     } else {
       ""
     }
@@ -936,7 +936,7 @@ render_transfer_multispecies_tabs <- function(transfer_results, df_multiespecie_
     src_lines_html <- if (isTRUE(sp_info$has_citation)) {
       paste0(
         sprintf("<b>Fuente del Genoma de Referencia:</b> %s<br>\n", sp_info$genome_source),
-        sprintf("<b>Fuente de Homología y Datos Génicos:</b> %s%s<br>\n", sp_info$db_info, bridge_txt),
+        sprintf("<b>Fuente de Homolog\u00eda y Datos G\u00e9nicos:</b> %s%s<br>\n", sp_info$db_info, bridge_txt),
         sprintf("<b>Archivo de Origen:</b> <code>%s</code><br>\n", sp_info$origin_file)
       )
     } else {
@@ -949,23 +949,23 @@ render_transfer_multispecies_tabs <- function(transfer_results, df_multiespecie_
       sprintf('<span class="scale-badge %s">%s</span> <b>Especie Validada:</b> <i>%s</i> (Muestra: <code>%s</code>)<br>\n',
               badge_cl, sc_short, sp_info$sci_name, sp_info$id),
       src_lines_html,
-      sprintf("<b>Estrategia de Validación Espacial:</b> %s\n", sp_info$algo_info),
+      sprintf("<b>Estrategia de Validaci\u00f3n Espacial:</b> %s\n", sp_info$algo_info),
       "</div>\n\n",
       '<div class="kpi-grid">',
       sprintf('<div class="kpi-card"><div class="kpi-title">Secuencias NUC Evaluadas</div><div class="kpi-value">%d</div><div class="kpi-sub">Muestra %s</div></div>', n_tot, sp_info$id),
-      sprintf('<div class="kpi-card green"><div class="kpi-title">Verdaderos Positivos (TP)</div><div class="kpi-value">%d (%s%%)</div><div class="kpi-sub">Homólogos validados</div></div>', n_tp, pct_tp),
-      sprintf('<div class="kpi-card red"><div class="kpi-title">Falsos Positivos (FP)</div><div class="kpi-value">%d (%s%%)</div><div class="kpi-sub">Ruido o redundancia</div></div>', n_fp, pct_fp),
+      sprintf('<div class="kpi-card green"><div class="kpi-title">Hom\u00f3logos V\u00e1lidos</div><div class="kpi-value">%d (%s%%)</div><div class="kpi-sub">Validados espacialmente</div></div>', n_hom, pct_h),
+      sprintf('<div class="kpi-card red"><div class="kpi-title">Hits Espurios</div><div class="kpi-value">%d (%s%%)</div><div class="kpi-sub">Ruido o redundancia</div></div>', n_esp, pct_e),
       sprintf('<div class="kpi-card purple"><div class="kpi-title">Escala del Ensamblaje</div><div class="kpi-value">%s</div><div class="kpi-sub">Modo: %s</div></div>',
-              sc_short, if (is_chr) "overlap (GenomicRanges)" else "target_attr + Puente OG/HOG"),
+              sc_short, if (is_chr) "overlap (GenomicRanges)" else "target_attr + Puente 1:N OG/HOG"),
       "</div>\n\n"
     )
 
     chunk_gt <- paste0(
-      sprintf("### Resumen de Secuencias Evaluadas (TP vs. FP) en *%s*\n\n", sp_info$short_name),
+      sprintf("### Resumen de Secuencias Evaluadas en *%s*\n\n", sp_info$short_name),
       sprintf("%s{r gt_summary_%s, echo=FALSE, warning=FALSE, message=FALSE}\n", bt3, sp_key),
       sprintf("df_sp_curr <- transfer_results[['%s']]$bal$df_clean\n", sp_key),
       "df_res_cl <- df_sp_curr %>%\n",
-      "  dplyr::mutate(Clase = ifelse(Clase_Real == 'TP', 'TP (Verdadero Positivo)', 'FP (Falso Positivo)')) %>%\n",
+      "  dplyr::mutate(Clase = ifelse(Clase_Real %in% c('Homologo_Valido', 'TP'), 'Hom\u00f3logo V\u00e1lido', 'Hit Espurio')) %>%\n",
       "  dplyr::group_by(Clase) %>%\n",
       "  dplyr::summarise(\n",
       "    Secuencias = dplyr::n(),\n",
@@ -981,7 +981,7 @@ render_transfer_multispecies_tabs <- function(transfer_results, df_multiespecie_
     )
 
     chunk_bench <- paste0(
-      sprintf("### Benchmark Multimétrica de Transferencia en *%s*\n\n", sp_info$short_name),
+      sprintf("### Benchmark Multim\u00e9trica de Transferencia en *%s*\n\n", sp_info$short_name),
       sprintf("%s{r plot_top6_%s, echo=FALSE, warning=FALSE, message=FALSE}\n", bt3, sp_key),
       sprintf("b_full <- transfer_results[['%s']]$bal$benchmark\n", sp_key),
       "df_t6 <- b_full %>% dplyr::filter(Modelo %in% get_top6_summary_models(b_full)) %>% dplyr::arrange(dplyr::desc(ROC_AUC), dplyr::desc(F1_Score))\n",
@@ -992,7 +992,7 @@ render_transfer_multispecies_tabs <- function(transfer_results, df_multiespecie_
       sprintf("%s{r plot_thesis9_%s, echo=FALSE, warning=FALSE, message=FALSE}\n", bt3, sp_key),
       sprintf("b_full <- transfer_results[['%s']]$bal$benchmark\n", sp_key),
       "df_t9 <- b_full %>% dplyr::filter(Modelo %in% get_thesis_9_models(b_full)) %>% dplyr::arrange(dplyr::desc(ROC_AUC), dplyr::desc(F1_Score))\n",
-      sprintf("build_interactive_benchmark_plotly(df_t9, context_title = '%s (%s)', view_label = '9 Modelos Estándar')\n", sp_info$short_name, sc_short),
+      sprintf("build_interactive_benchmark_plotly(df_t9, context_title = '%s (%s)', view_label = '9 Modelos Est\u00e1ndar')\n", sp_info$short_name, sc_short),
       sprintf("%s\n\n</details>\n\n", bt3),
       "<details>\n",
       sprintf("<summary class=\"summary-btn\">Ver Benchmark de Todos los Modelos Evaluados (%s)</summary>\n\n", sp_info$short_name),
@@ -1001,15 +1001,15 @@ render_transfer_multispecies_tabs <- function(transfer_results, df_multiespecie_
       sprintf("build_interactive_benchmark_plotly(b_full, context_title = '%s (%s)', view_label = paste0('Todos los ', nrow(b_full), ' Modelos'))\n", sp_info$short_name, sc_short),
       sprintf("%s\n\n</details>\n\n", bt3),
       "<details>\n",
-      "<summary class=\"summary-btn\">Ver Tabla Completa de Métricas</summary>\n\n",
-      "<div class=\"asterisk-note\">Los modelos marcados con <code>*</code> logran menor FDR o mayor índice global al transferirse desde su versión entrenada en el escenario desbalanceado de <i>S. torvum</i>.</div>\n\n",
+      "<summary class=\"summary-btn\">Ver Tabla Completa de M\u00e9tricas</summary>\n\n",
+      "<div class=\"asterisk-note\">Los modelos marcados con <code>*</code> logran menor FDR o mayor \u00edndice global al transferirse desde su versi\u00f3n entrenada en el escenario desbalanceado de <i>S. torvum</i>.</div>\n\n",
       sprintf("%s{r table_full_%s, echo=FALSE, warning=FALSE, message=FALSE}\n", bt3, sp_key),
       sprintf("format_benchmark_dt(transfer_results[['%s']]$bal$benchmark, other_df = transfer_results[['%s']]$unbal$benchmark, current_scen = 'Balanceado', other_scen = 'Desbalanceado', caption_text = 'Transferencia en %s (%s)')\n", sp_key, sp_key, sp_info$short_name, sc_short),
       sprintf("%s\n\n</details>\n\n", bt3)
     )
 
     chunk_cms <- paste0(
-      sprintf("### Matrices de Confusión y Distribución de Puntajes (*%s*)\n\n", sp_info$short_name),
+      sprintf("### Matrices de Confusi\u00f3n y Distribuci\u00f3n de Puntajes (*%s*)\n\n", sp_info$short_name),
       "::: {.panel-tabset}\n\n",
       sprintf("%s{r tabs_cms_%s, results='asis', echo=FALSE, warning=FALSE, message=FALSE}\n", bt3, sp_key),
       sprintf("build_species_model_tabs_markdown('%s', transfer_results)\n", sp_key),
@@ -1021,7 +1021,7 @@ render_transfer_multispecies_tabs <- function(transfer_results, df_multiespecie_
 
   comp_tab_md <- paste0(
     "# Comparativa Multiespecie\n\n",
-    "### Contraste de Desempeño según Escala del Genoma (*S. torvum* vs. Receptoras)\n\n",
+    "### Contraste de Desempe\u00f1o seg\u00fan Escala del Genoma (*S. torvum* vs. Receptoras)\n\n",
     sprintf("%s{r multispecies_comp_plot, echo=FALSE, warning=FALSE, message=FALSE}\n", bt3),
     "build_multispecies_comparison_plotly(df_multiespecie_all)\n",
     sprintf("%s\n\n", bt3),
@@ -1033,7 +1033,7 @@ render_transfer_multispecies_tabs <- function(transfer_results, df_multiespecie_
     "  dec_c <- intersect(c('F1_Score', 'MCC', 'Kappa', 'ROC_AUC'), colnames(df_disp))\n",
     "  for (cc in pct_c) df_disp[[cc]] <- round(as.numeric(df_disp[[cc]]) * 100, 2)\n",
     "  for (cc in dec_c) df_disp[[cc]] <- round(as.numeric(df_disp[[cc]]), 3)\n",
-    "  make_export_dt(df_disp, caption_txt = 'Tabla comparativa multiespecie (Donante + Especies Receptoras)', page_len = 30) %>%\n",
+    "  make_export_dt(df_disp, caption_txt = 'Tabla comparativa multiespecie (Donante CV-OOF + Especies Receptoras)', page_len = 30) %>%\n",
     "    DT::formatCurrency(columns = pct_c, currency = '%', before = FALSE, digits = 2)\n",
     "}\n",
     sprintf("%s\n\n", bt3)
@@ -1043,4 +1043,3 @@ render_transfer_multispecies_tabs <- function(transfer_results, df_multiespecie_
   res_all <- knitr::knit_child(text = paste(sp_tabs_md, collapse = "\n"), envir = child_Env, quiet = TRUE)
   cat(res_all, sep = "\n")
 }
-

@@ -1,6 +1,6 @@
 ---
 title: "TargetCNV-ML: Reporte de Entrenamiento y Evaluación de Modelos"
-subtitle: "Colinealidad de Predictores, Cortes de Youden, Validación Cruzada Determinista y Explicabilidad SHAP"
+subtitle: "Colinealidad de Predictores, Validación Cruzada Agrupada por OG_ID (OOF) y Explicabilidad SHAP"
 author: "TargetCNV-ML"
 date: today
 format:
@@ -71,7 +71,7 @@ if (!has_models) {
 
 ## Resumen de Datos de Referencia y Etiquetado Espacial
 
-El conjunto de entrenamiento proviene de la intersección espacial estricta por cromosoma y hebra entre los contigs nucleares ensamblados por CAPTUS (`protein_match:NUC`) y la anotación génica del genoma de referencia, seguida de la resolución de redundancias técnicas intra-locus.
+El conjunto de entrenamiento proviene de la intersección espacial estricta por cromosoma y hebra entre los contigs nucleares ensamblados por CAPTUS (`protein_match:NUC`) y la anotación génica del genoma de referencia, seguida de la resolución de redundancias técnicas intra-locus. Las secuencias se etiquetan biológicamente como **`Homologo_Valido`** o **`Hit_Espurio`**, reservando las siglas `TP`, `FP`, `FN` y `TN` exclusivamente para los cuadrantes de las matrices de confusión.
 
 ```{r sources_and_kpis, results="asis"}
 if (has_data) {
@@ -88,16 +88,16 @@ if (has_data) {
   ))
 
   n_tot <- nrow(df_rep)
-  n_tp  <- sum(df_rep$Clase == "TP", na.rm = TRUE)
-  n_fp  <- sum(df_rep$Clase == "FP", na.rm = TRUE)
+  n_val <- sum(as.character(df_rep$Clase) %in% c("Homologo_Valido", "Ortologo_Valido", "TRUE_POSITIVE", "TP"), na.rm = TRUE)
+  n_esp <- n_tot - n_val
   n_bal <- if (!is.null(tr_art$bench_bal)) nrow(tr_art$bench_bal) else 0L
 
   cat(paste0(
     '<div class="kpi-grid">',
     sprintf('<div class="kpi-card"><div class="kpi-title">Secuencias Evaluadas</div><div class="kpi-value">%d</div><div class="kpi-sub">Marcadores nucleares (NUC)</div></div>', n_tot),
-    sprintf('<div class="kpi-card green"><div class="kpi-title">Verdaderos Positivos (TP)</div><div class="kpi-value">%d (%.1f%%)</div><div class="kpi-sub">Homólogos validados espacialmente</div></div>', n_tp, 100 * n_tp / n_tot),
-    sprintf('<div class="kpi-card red"><div class="kpi-title">Falsos Positivos (FP)</div><div class="kpi-value">%d (%.1f%%)</div><div class="kpi-sub">Ruido intergénico o redundancia</div></div>', n_fp, 100 * n_fp / n_tot),
-    sprintf('<div class="kpi-card purple"><div class="kpi-title">Métodos Evaluados</div><div class="kpi-value">%d</div><div class="kpi-sub">4 Youden + Heurístico + ML</div></div>', n_bal),
+    sprintf('<div class="kpi-card green"><div class="kpi-title">Homólogos Válidos</div><div class="kpi-value">%d (%.1f%%)</div><div class="kpi-sub">Homologo_Valido (cruce espacial)</div></div>', n_val, 100 * n_val / n_tot),
+    sprintf('<div class="kpi-card red"><div class="kpi-title">Hits Espurios</div><div class="kpi-value">%d (%.1f%%)</div><div class="kpi-sub">Hit_Espurio (ruido o redundancia)</div></div>', n_esp, 100 * n_esp / n_tot),
+    sprintf('<div class="kpi-card purple"><div class="kpi-title">Métodos Evaluados (OOF)</div><div class="kpi-value">%d</div><div class="kpi-sub">Youden + Heurístico + ML + Ensambles</div></div>', n_bal),
     '</div>\n'
   ))
 }
@@ -106,7 +106,13 @@ if (has_data) {
 ```{r class_summary_table}
 if (has_data) {
   df_sum <- tr_art$df_ml_report %>%
-    dplyr::mutate(Grupo = ifelse(Clase == "TP", "TP (Verdadero Positivo)", "FP (Falso Positivo)")) %>%
+    dplyr::mutate(
+      Grupo = ifelse(
+        as.character(Clase) %in% c("Homologo_Valido", "Ortologo_Valido", "TRUE_POSITIVE", "TP"),
+        "Homologo_Valido",
+        "Hit_Espurio"
+      )
+    ) %>%
     dplyr::group_by(Grupo) %>%
     dplyr::summarise(
       Secuencias = dplyr::n(),
@@ -165,21 +171,21 @@ if (!is.null(tr_art$spearman_res) && !is.null(tr_art$spearman_res$pairs)) {
 }
 ```
 
-### Puntos de Corte Univariados de Youden y Modelo Heurístico
+### Puntos de Corte Univariados de Youden (Evaluación OOF)
 
 ```{r table_youden}
 youden_f <- file.path(models_dir, "youden_benchmark.tsv")
 df_yb <- read_tsv_safe(youden_f)
 if (!is.null(df_yb)) {
-  format_benchmark_dt(df_yb, caption_text = "Rendimiento univariado de los puntos de corte óptimos de Youden (J = Sensibilidad + Especificidad - 1)")
+  format_benchmark_dt(df_yb, caption_text = "Rendimiento fuera de muestra (OOF) de los puntos de corte univariados de Youden (J = Sensibilidad + Especificidad - 1)")
 }
 ```
 
 :::
 
-## Benchmark Multimétrica y Diagnóstico Individual por Escenario
+## Benchmark Multimétrica OOF (Validación Cruzada Agrupada por `OG_ID`)
 
-Se comparan dos regímenes de validación cruzada estratificada con particiones y semillas deterministas: el **Escenario Balanceado** (submuestreo aleatorio dentro de cada pliegue para equilibrar sensibilidad y especificidad) y el **Escenario Desbalanceado** (proporción natural de clases).
+Todos los métodos comparados (`Youden_*`, `Weighted_Heuristic`, los 18 clasificadores supervisados con rejillas analíticas sin fuga pre-pliegue, `Ensamble_Stacking` con remuestreo simétrico y `Consenso_7_Modelos`) se evalúan **estrictamente fuera de muestra (OOF)** sobre las mismas particiones de validación cruzada agrupadas por ortogrupo (`OG_ID`), impidiendo que parálogos o hits de un mismo ortogrupo se repartan entre entrenamiento y validación.
 
 ::: {.panel-tabset}
 
@@ -189,7 +195,7 @@ Se comparan dos regímenes de validación cruzada estratificada con particiones 
 if (has_models && !is.null(tr_art$bench_bal)) {
   b_bal <- tr_art$bench_bal
   df_b6 <- b_bal %>% dplyr::filter(Modelo %in% get_top6_summary_models(b_bal))
-  build_interactive_benchmark_plotly(df_b6, context_title = "Escenario Balanceado", view_label = "6 Métodos Clave")
+  build_interactive_benchmark_plotly(df_b6, context_title = "Escenario Balanceado (CV-OOF Agrupada)", view_label = "6 Métodos Clave")
 }
 ```
 
@@ -199,7 +205,7 @@ if (has_models && !is.null(tr_art$bench_bal)) {
 ```{r bench_bal_all}
 if (has_models && !is.null(tr_art$bench_bal)) {
   b_bal <- tr_art$bench_bal
-  build_interactive_benchmark_plotly(b_bal, context_title = "Escenario Balanceado", view_label = paste0("Todos los ", nrow(b_bal), " Métodos"))
+  build_interactive_benchmark_plotly(b_bal, context_title = "Escenario Balanceado (CV-OOF Agrupada)", view_label = paste0("Todos los ", nrow(b_bal), " Métodos"))
 }
 ```
 
@@ -216,7 +222,7 @@ if (has_models && !is.null(tr_art$bench_bal)) {
     other_df = tr_art$bench_unbal,
     current_scen = "Balanceado",
     other_scen = "Desbalanceado",
-    caption_text = "Tabla comparativa completa en validación cruzada: Escenario Balanceado"
+    caption_text = "Tabla comparativa OOF completa en validación cruzada agrupada por OG_ID: Escenario Balanceado"
   )
 }
 ```
@@ -239,7 +245,7 @@ if (has_models && !is.null(tr_art$bench_bal)) {
 if (has_models && !is.null(tr_art$bench_unbal)) {
   b_unb <- tr_art$bench_unbal
   df_u6 <- b_unb %>% dplyr::filter(Modelo %in% get_top6_summary_models(b_unb))
-  build_interactive_benchmark_plotly(df_u6, context_title = "Escenario Desbalanceado", view_label = "6 Métodos Clave")
+  build_interactive_benchmark_plotly(df_u6, context_title = "Escenario Desbalanceado (CV-OOF Agrupada)", view_label = "6 Métodos Clave")
 }
 ```
 
@@ -249,7 +255,7 @@ if (has_models && !is.null(tr_art$bench_unbal)) {
 ```{r bench_unbal_all}
 if (has_models && !is.null(tr_art$bench_unbal)) {
   b_unb <- tr_art$bench_unbal
-  build_interactive_benchmark_plotly(b_unb, context_title = "Escenario Desbalanceado", view_label = paste0("Todos los ", nrow(b_unb), " Métodos"))
+  build_interactive_benchmark_plotly(b_unb, context_title = "Escenario Desbalanceado (CV-OOF Agrupada)", view_label = paste0("Todos los ", nrow(b_unb), " Métodos"))
 }
 ```
 
@@ -262,7 +268,7 @@ if (has_models && !is.null(tr_art$bench_unbal)) {
     other_df = tr_art$bench_bal,
     current_scen = "Desbalanceado",
     other_scen = "Balanceado",
-    caption_text = "Tabla comparativa completa en validación cruzada: Escenario Desbalanceado"
+    caption_text = "Tabla comparativa OOF completa en validación cruzada agrupada por OG_ID: Escenario Desbalanceado"
   )
 }
 ```
@@ -283,7 +289,7 @@ if (has_models && !is.null(tr_art$bench_unbal)) {
 
 ## Explicabilidad Aditiva KernelSHAP
 
-La descomposición de valores de Shapley cuantifica el aporte marginal de cada predictor continuo sobre la probabilidad predicha de homólogo válido $P(\text{TP})$ en `ElasticNet`.
+La descomposición de valores de Shapley cuantifica el aporte marginal de cada predictor continuo sobre la probabilidad predicha de homólogo válido $P(\text{Homólogo Válido})$ en `ElasticNet`.
 
 ::: {.panel-tabset}
 
