@@ -2,7 +2,7 @@
 
 [Guía de Ejecución en Español](GUIA_EJECUCION.md) | [English README](README.md) | [README en Español](README_ES.md)
 
-This guide covers environment setup, CLI arguments, Zenodo model management, and experimental workflows for TargetCNV-ML. Console logs, TSV column names, and the rendered Quarto reports in `reports/` (`reporte_entrenamiento.html`, `reporte_inferencia.html`, `reporte_transferencia.html`; bundled in `reports/reportes_html.zip`) are produced in Spanish to match the Master's thesis.
+This guide covers environment setup, CLI parameters, Zenodo model management, and experimental workflows for TargetCNV-ML. Console logs, TSV column names, and compiled Quarto reports in `reports/` (`reporte_entrenamiento.html`, `reporte_inferencia.html`, `reporte_transferencia.html`; archived in `reports/reportes_html.zip`) are written in Spanish to match the accompanying Master's thesis.
 
 ## 1. Environment Setup
 
@@ -38,7 +38,7 @@ apptainer build targetcnv-ml.sif Apptainer.def
 apptainer run targetcnv-ml.sif doctor
 ```
 
-The repository is structured as a valid R package (`DESCRIPTION`, `NAMESPACE`, `man/`), so the 60 exported functions under `R/` can be loaded either by `scripts/*.R` via `source()` or directly with `pkgload::load_all(".")` / `R CMD INSTALL .`.
+The repository is structured as a valid R package (`DESCRIPTION`, `NAMESPACE`, `man/`, passing `R CMD check --no-manual` cleanly), so the 62 exported functions under `R/` can be loaded either by `scripts/*.R` via `source()` or directly with `pkgload::load_all(".")` / `R CMD INSTALL .`.
 
 ## 2. Read-Only Reporting Design
 
@@ -63,15 +63,15 @@ Computation lives exclusively in `scripts/01_prepare_data.R` through `scripts/04
 | `run-all` | `./targetcnv.sh run-all -g ref.gff3 -c cap.gff -s stats.tsv -d dict.xlsx -i new.tsv` | Runs `01` -> `02` -> `03` on a new dataset with separate HTML reports. |
 
 **Flags that delete or overwrite outputs:**
-- `--clean_models` (`02_train_models.R`) removes all existing `.rds` and `.tsv` files in `--out_models` before writing new ones. It is disabled by default and is not called by `reproduce-storvum`. Use it before a full re-train; skip it with `--fast_tournament` if you want to keep previously trained 18-model artifacts.
+- `--clean_models` (`02_train_models.R`) deletes all existing `.rds` and `.tsv` files in `--out_models` before writing new outputs. It is off by default and is not passed by `reproduce-storvum`. Even when `FALSE`, both `models_balanced.rds`/`models_unbalanced.rds` and individual `model_*.rds` files are pruned to match only the classifiers trained in the current run (zero stale model leftovers).
 - `--sync-root` (`./targetcnv.sh test` / `./run_test_pipeline.sh`) copies synthetic MWE outputs over root `models/` and `results/`. Avoid it whenever real or Zenodo models are stored in `models/`.
 
 ### 3.1 Module 01: Spatial Labeling (`01_prepare_data.R`)
 
-Labels each nuclear CAPTUS hit (`protein_match:NUC`) as `TRUE_POSITIVE` or `FALSE_POSITIVE`:
+Assigns a biological class (`Homologo_Valido` or `Hit_Espurio`) to each nuclear CAPTUS hit (`protein_match:NUC`); `TP`, `FP`, `FN`, and `TN` are reserved strictly for confusion-matrix quadrants:
 - **Chromosome scale (`--genome_scale chromosome` / `--target_mode overlap`):** harmonizes sequence prefixes and intersects coordinates and strand (`GenomicRanges::findOverlaps`, `ignore.strand = FALSE`) against `gene` features in `--gff_ref`.
-- **Contig scale (`--genome_scale contig` / `--target_mode target_attr`):** extracts reference gene IDs from the CAPTUS GFF `Target` attribute and maps hierarchical `HOG_ID` groups to `OG_ID` orthogroups via the probe-design bridge table.
-- **Intra-locus deduplication:** within each sample and reference locus, `resolve_redundancies()` keeps only the positive hit with greatest `ref_len_matched` and `pct_recovered` as `TRUE_POSITIVE`; extra hits on that same gene become `FALSE_POSITIVE` (`5_TP_Redundante_Degradado`).
+- **Contig scale (`--genome_scale contig` / `--target_mode target_attr`):** extracts reference gene IDs from the CAPTUS GFF `Target` attribute and validates exact `(OG_ID, HOG_ID)` membership through the complete **1:N** probe-supported bridge table (`n_probes`), keeping all sister `HOG_ID` clades (e.g., the 12 multi-HOG orthogroups in `Contigs_probe_design`) without arbitrary tie-breaking.
+- **Intra-locus deduplication:** within each sample and reference locus, `resolve_redundancies()` keeps only the valid hit with greatest `ref_len_matched` and `pct_recovered` as `Homologo_Valido`; duplicate hits on that same gene are downgraded to `Hit_Espurio` (`5_Homologo_Redundante_Degradado`).
 
 ```bash
 Rscript scripts/01_prepare_data.R \
@@ -91,17 +91,17 @@ Rscript scripts/01_prepare_data.R \
 | `-s` | `--captus_stats` | File | **Yes** | `NULL` | CAPTUS `captus-extract_stats.tsv` alignment metrics table. |
 | `-d` | `--dict_ref` | File | No | `NULL` | Homology dictionary (`.xlsx`, `.tsv`, or `.csv`). |
 | `-p` | `--sample` | String | No | `NULL` | Sample name filter inside `captus-extract_stats.tsv` (`Storvum`, `Scitrullifolium`, `S_stella`). |
-| | `--genome_scale` | String | No | `chromosome` | `'chromosome'` (GFF3 overlap) or `'contig'` (`Target` + `OG_ID`/`HOG_ID` bridge). |
+| | `--genome_scale` | String | No | `chromosome` | `'chromosome'` (GFF3 overlap) or `'contig'` (`Target` + `1:N` `OG_ID`/`HOG_ID` bridge). |
 | | `--target_mode` | String | No | `overlap` | Explicit mode alias: `'overlap'` or `'target_attr'`. |
 | | `--allow_multi_sample` | Flag | No | `FALSE` | Allows multi-sample input without `--sample` (intended for MWE synthetic data). |
 | `-o` | `--out_dir` | Dir | No | `data/` | Output directory for `data_prepared.rds` and `data_prepared.tsv`. |
 
-### 3.2 Module 02: Collinearity, Deterministic CV, and SHAP (`02_train_models.R`)
+### 3.2 Module 02: Collinearity, Grouped OOF CV, and SHAP (`02_train_models.R`)
 
-Benchmarks 24 methods over `pct_recovered`, `pct_identity`, `score`, and `wscore`:
+Benchmarks **25 methods strictly out-of-fold (OOF)** on `pct_recovered`, `pct_identity`, `score`, and `wscore`:
 1. **Spearman collinearity:** exports `models/spearman_collinearity.tsv` and `.rds` (in *S. torvum*, `score` vs. `wscore` $\rho = 0.9977$; `pct_recovered` vs. `pct_identity` $\rho = 0.7776$).
-2. **Youden cutoffs (4) and `Weighted_Heuristic`:** maximizes $J = \text{Sensitivity} + \text{Specificity} - 1$ per metric and searches integer weights (`0:3`) for the highest-AUC combination.
-3. **Deterministic CV (18 ML classifiers + `Ensamble_Stacking`):** constructs explicit per-resample `seeds` in `caret::trainControl()` from `--seed` (identical across `--cores`) under **Balanced** (`down`-sampling) and **Unbalanced** regimes, followed by KernelSHAP calculation and rendering of `reports/reporte_entrenamiento.html`.
+2. **Orthogroup-grouped CV (`OG_ID`):** `create_grouped_cv_folds()` assigns complete orthogroups to folds (zero orthogroups split across train and validation), while `build_deterministic_cv_control()` encapsulates all RNG streams inside `withr::with_seed()` without mutating `.Random.seed` globally.
+3. **Leak-free tuning, calibrated neural nets & nested OOF Stacking:** `SVM_Radial`, `ElasticNet`, and `CART` use explicit data-independent analytical `tuneGrid`s, while `MLP_Regularizado` (`decay <= 0.005`, `maxit = 200`) and `Stacked Autoencoder - DNN` (`8-4`/`12-6`, `numepochs = 80`, `batchsize = 16`) are calibrated for small-$n$ datasets. Univariate Youden cutoffs (`4`), `Weighted_Heuristic` (`1`), 18 ML models, `Ensamble_Stacking` (top-2 selection and meta-GLM evaluated inside nested grouped CV with symmetric `sampling`), and `Consenso_7_Modelos` (`1`) are all scored strictly OOF under **Balanced** (`down`-sampling) and **Unbalanced** regimes, alongside KernelSHAP attributions and `models/donor_oof_consensus.rds`.
 
 ```bash
 Rscript scripts/02_train_models.R \
@@ -118,31 +118,31 @@ Rscript scripts/02_train_models.R \
 | Short | Long | Type | Required | Default | Description |
 | :--- | :--- | :--- | :---: | :--- | :--- |
 | `-d` | `--data` | File | **Yes** | `data/data_prepared.rds` | Labeled dataset from Module 01. |
-| `-m` | `--out_models` | Dir | No | `models/` | Output folder for serialized `.rds` models, benchmarks, and SHAP objects. |
-| `-k` | `--cv_folds` | Integer | No | `5` | Number of stratified CV folds ($\ge 2$). |
+| `-m` | `--out_models` | Dir | No | `models/` | Output folder for serialized `.rds` models, OOF benchmarks, and SHAP objects. |
+| `-k` | `--cv_folds` | Integer | No | `5` | Number of `OG_ID`-grouped CV folds ($\ge 2$). |
 | `-s` | `--sampling` | String | No | `down` | Balancing method for the balanced scenario (`'down'`, `'up'`, `'none'`). |
 | `-c` | `--cores` | Integer | No | `detectCores() - 1` | PSOCK worker count. |
-| | `--seed` | Integer | No | `1234` | Master seed controlling folds, tuning grids, and explicit `seeds`. |
+| | `--seed` | Integer | No | `1234` | Master seed controlling grouped folds and explicit per-resample `seeds`. |
 | | `--extended_tournament` / `--fast_tournament` | Flag | No | `TRUE` | Train all 18 ML classifiers (default) or the 5-model quick subset. |
-| | `--train_stacking` / `--no_stacking` | Flag | No | `TRUE` | Fit (default) or skip `Ensamble_Stacking`. |
+| | `--train_stacking` / `--no_stacking` | Flag | No | `TRUE` | Fit (default) or skip symmetric `Ensamble_Stacking`. |
 | | `--clean_models` | Flag | No | `FALSE` | Destructive: deletes existing `.rds`/`.tsv` files in `--out_models` first. |
 | | `--include_hit` | Flag | No | `FALSE` | Adds CAPTUS `hit` rank as a fifth predictor (recorded in `consensus_spec.rds`; default `FALSE` is recommended across datasets). |
 | | `--render_report` / `--no_render_report` | Flag | No | `TRUE` | Compile (default) or skip `reports/reporte_entrenamiento.html`. |
 | `-r` | `--report_file` | File | No | `reports/reporte_entrenamiento.html` | Output HTML path. |
 | | `--sources` | File | No | `""` | Optional TSV with genome/literature citations (`data/reference/sources_citations.tsv`). |
 
-Benchmark tables contain 16 columns (`Modelo`, `Exactitud`, `Exactitud_Balanceada`, `Sensibilidad`, `Especificidad`, `Precision`, `VPN`, `FDR`, `F1_Score`, `MCC`, `Kappa`, `ROC_AUC`, `TP`, `FP`, `FN`, `TN`). Models tagged with `*` in the HTML tables reach a higher FDR-weighted composite index in the alternative regime:
+Benchmark tables report 16 columns (`Modelo`, `Exactitud`, `Exactitud_Balanceada`, `Sensibilidad`, `Especificidad`, `Precision`, `VPN`, `FDR`, `F1_Score`, `MCC`, `Kappa`, `ROC_AUC`, `TP`, `FP`, `FN`, `TN`). Models tagged with `*` in the HTML tables reach a higher FDR-weighted composite index in the alternative regime:
 
 $$\text{Composite Score}_{\text{FDR}} = 0.45(1 - \text{FDR}) + 0.20\,\text{F1} + 0.15\,\text{MCC} + 0.10\,\text{Balanced Acc.} + 0.10\,\text{ROC-AUC}$$
 
 ### 3.3 Module 03: CNV Inference and Coverage Sensitivity (`03_cnv_inference.R`)
 
-Applies 7-model consensus voting ($\ge 4/7$ votes, dynamically reading active voters from `consensus_spec.rds` and falling back to `ElasticNet`, `NaiveBayes`, `SVM_Polinomial`, `Red_Neuronal`, `Youden_pct_recovered`, `Youden_pct_identity`, and `Weighted_Heuristic`). Valid sequences (`Homologo_Valido`) are sorted by descending `pct_recovered` within each sample and orthogroup:
+Applies 7-model consensus voting ($\ge 4/7$ votes, dynamically reading voters from `consensus_spec.rds`) to classify sequences into `Homologo_Valido` vs. `Hit_Espurio` (recording vote count in `Votos_Homologo`). Accepted hits are sorted by descending `pct_recovered` within each sample and orthogroup:
 - `Copia_Principal`: top-coverage valid sequence in that orthogroup and sample.
 - `Homologo_Confirmado`: secondary valid hit with `pct_recovered >= --cov_threshold` (default `50.0%`).
 - `No_Contado`: secondary valid hit below `--cov_threshold`, kept in the annotated table but excluded from copy counts.
 
-The script also sweeps `--cov_threshold` from `30%` to `80%` (`cnv_threshold_sensitivity.tsv`). Because `captus-extract_stats.tsv` provides scalar recovery percentages rather than per-fragment alignments along the reference protein, this cutoff can under-count true copies recovered below `50%` or count two non-overlapping fragments if both individually exceed `50%`.
+The script sweeps `--cov_threshold` across `30%`–`95%` (`cnv_threshold_sensitivity.tsv`, capturing both the `30%`–`80%` fragmentation range and the `>80%` upper elbow where valid secondary copies begin to drop; when ground truth is present, it also appends the `Sin_Filtro_ML` contrast). Note that `captus-extract_stats.tsv` stores scalar recovery percentages rather than exon-level alignments, so two non-overlapping fragments exceeding `50%` could still count separately without alignment coordinates.
 
 ```bash
 Rscript scripts/03_cnv_inference.R \
@@ -157,7 +157,7 @@ Rscript scripts/03_cnv_inference.R \
 
 | Short | Long | Type | Required | Default | Description |
 | :--- | :--- | :--- | :---: | :--- | :--- |
-| `-i` | `--input` | File | **Yes** | `NULL` | `.tsv`, `.csv`, or `.rds` CAPTUS extraction table (104 samples in the reference dataset). |
+| `-i` | `--input` | File | **Yes** | `NULL` | `.tsv`, `.csv`, or `.rds` CAPTUS extraction table (104 samples in the reference cohort). |
 | `-m` | `--models_dir` | Dir | No | `models/` | Folder holding trained `.rds` artifacts. |
 | `-o` | `--out_dir` | Dir | No | `results/` | Destination folder for matrices, sensitivity tables, and plots. |
 | `-c` | `--cov_threshold` | Float | No | `50.0` | Minimum `pct_recovered` (%) to count secondary hits as `Homologo_Confirmado`. |
@@ -172,7 +172,7 @@ Main outputs written to `<out_dir>/`: `cnv_matrix.tsv`, `cnv_annotated_sequences
 
 ### 3.4 Module 04: Cross-Species Transferability (`04_evaluate_transferability.R`)
 
-Evaluates all 24 pre-trained *S. torvum* methods and the 7-model consensus without re-training on recipient species (*S. citrullifolium* at chromosome scale and *S. stellatiglandulosum* at contig scale), calculates orthogroup copy-number concordance ($\widehat{\text{CNV}}_{\text{OG}}$ vs. $\text{CNV}^{\text{real}}_{\text{OG}}$), sweeps `--cov_threshold` across `30%` to `80%`, exports `results/transferability_*.tsv|.rds`, and renders `reports/reporte_transferencia.html`.
+Evaluates all 25 pre-trained *S. torvum* methods without re-fitting on recipient species (*S. citrullifolium* at chromosome scale and *S. stellatiglandulosum* at contig scale), computes donor CNV concordance strictly out-of-fold from `models/donor_oof_consensus.rds`, sweeps `--cov_threshold` from `30%` to `95%` under both `Consenso_7_Modelos` and `Sin_Filtro_ML` regimes, exports `results/transferability_*.tsv|.rds`, and renders `reports/reporte_transferencia.html`.
 
 ```bash
 ./targetcnv.sh transfer --sources data/reference/sources_citations.tsv
@@ -194,9 +194,9 @@ Pre-trained *S. torvum* artifacts are stored at [https://doi.org/10.5281/zenodo.
 ./targetcnv.sh infer -i data/CAPTUS_Muestras/captus-extract_stats.tsv --auto-zenodo
 ```
 
-To update the Zenodo archive after a full re-train:
+To publish an updated archive after a full re-train:
 1. Run `zip -r TargetCNV_Models.zip models/ && md5sum TargetCNV_Models.zip`.
-2. Create a new version under DOI `10.5281/zenodo.23463987` and upload the updated zip.
+2. Create a new version under DOI `10.5281/zenodo.23463987` and upload the zip.
 3. Update `ZENODO_URL` and `ZENODO_MD5` at the top of `targetcnv.sh`.
 
 ## 6. New Species and Cross-Species Workflows
@@ -245,9 +245,11 @@ Rscript scripts/01_prepare_data.R \
 
 | Species | Genome Scale | Orthogroups ($N$) | Reference Copies | Estimated Copies | Exact Concordance (%) | Spearman's $\rho$ | Quadratic $\kappa_w$ | RMSE |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| ***S. torvum*** (Donor, in-sample) | Chromosome Scale | 58 | 87 | 79 | **79.31** | **0.5983** ($p = 7.0 \times 10^{-7}$) | **0.5269** | 0.8710 |
-| ***S. citrullifolium*** (Transfer) | Chromosome Scale | 55 | 56 | 66 | **70.91** | **0.4653** ($p = 3.4 \times 10^{-4}$) | **0.5506** | 0.5394 |
-| ***S. stellatiglandulosum*** (Transfer) | Contig Scale | 58 | 19 | 78 | 24.14 | 0.0831 ($p = 0.535$) | 0.0742 | 1.3834 |
+| ***S. torvum*** (Donor CV-OOF) | Chromosome Scale | 58 | 87 | 86 | **72.41** | **0.5189** ($p = 3.0 \times 10^{-5}$) | **0.4742** | 0.9377 |
+| ***S. citrullifolium*** (Transfer) | Chromosome Scale | 55 | 56 | 71 | **67.27** | **0.4853** ($p = 1.7 \times 10^{-4}$) | **0.5049** | 0.6179 |
+| ***S. stellatiglandulosum*** (Transfer) | Contig Scale | 58 | 19 | 79 | 24.14 | 0.0950 ($p = 0.478$) | 0.0824 | 1.4020 |
+
+On external transfer sets, `Ensamble_Stacking` reaches **ROC-AUC = 0.961** on *S. citrullifolium* (F1 = 0.809) and **ROC-AUC = 0.912** on *S. stellatiglandulosum* (100% sensitivity), `Stacked Autoencoder - DNN` reaches **F1 = 0.839 / ROC-AUC = 0.961** on *S. citrullifolium*, and `Consenso_7_Modelos` cuts copy-number RMSE by more than half compared to unfiltered hits (`Sin_Filtro_ML` RMSE at `50%`: `2.013` vs. `0.938` in *S. torvum*, `2.382` vs. `0.618` in *S. citrullifolium*, and `3.557` vs. `1.402` in *S. stellatiglandulosum*).
 
 ## 7. Reproducing the *Solanum torvum* Experiment
 
@@ -255,33 +257,41 @@ Rscript scripts/01_prepare_data.R \
 ./targetcnv.sh reproduce-storvum --cores 4
 ```
 
-### Representative Cross-Validation Benchmarks ($K = 5$, `--seed 1234`, $N = 184$: 87 TP vs. 97 FP)
+### Representative Grouped OOF Benchmarks ($K = 5$ by `OG_ID`, `--seed 1234`, $N = 184$: 87 `Homologo_Valido` vs. 97 `Hit_Espurio`)
 
 #### Balanced Scenario (*Down-Sampling*)
 
 | Model | Balanced Acc. (%) | Sensitivity (%) | Specificity (%) | Precision (%) | FDR (%) | F1 Score | MCC | Kappa | ROC-AUC |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Weighted_Heuristic** | 88.86 | 83.91 | 93.81 | 92.41 | 7.59 | **0.880** | 0.784 | 0.781 | 0.921 |
-| **Ensamble_Stacking** | 88.29 | 82.76 | 93.81 | 92.31 | 7.69 | **0.873** | 0.774 | 0.770 | **0.932** |
-| **Red_Neuronal (`nnet`)** | 87.31 | 83.91 | 90.72 | 89.02 | 10.98 | **0.864** | 0.750 | 0.749 | 0.927 |
-| **SVM_Polinomial (`svmPoly`)** | 87.14 | 80.46 | 93.81 | 92.11 | 7.89 | **0.859** | 0.753 | 0.748 | **0.934** |
-| **LDA \*** | 86.74 | 82.76 | 90.72 | 88.89 | 11.11 | **0.857** | 0.739 | 0.737 | 0.922 |
-| **NaiveBayes (`nb`)** | 86.56 | 79.31 | 93.81 | 92.00 | 8.00 | **0.852** | 0.743 | 0.736 | **0.934** |
-| **ElasticNet (`glmnet`) \*** | 85.25 | 83.91 | 86.60 | 84.88 | 15.12 | **0.844** | 0.706 | 0.705 | 0.930 |
-| **XGBoost \*** | 84.50 | 79.31 | 89.69 | 87.34 | 12.66 | **0.831** | 0.696 | 0.693 | 0.920 |
+| **Red_Neuronal_Bag** | 86.28 | 83.91 | 88.66 | 86.90 | 13.10 | **0.854** | 0.727 | 0.727 | 0.883 |
+| **NaiveBayes** | 85.25 | 83.91 | 86.60 | 84.88 | 15.12 | **0.844** | 0.706 | 0.705 | 0.876 |
+| **Consenso_7_Modelos** | 85.25 | 83.91 | 86.60 | 84.88 | 15.12 | **0.844** | 0.706 | 0.705 | 0.867 |
+| **LDA \*** | 85.19 | 82.76 | 87.63 | 85.71 | 14.29 | **0.842** | 0.706 | 0.705 | 0.857 |
+| **ElasticNet** | 84.74 | 83.91 | 85.57 | 83.91 | 16.09 | **0.839** | 0.695 | 0.695 | 0.907 |
+| **MLP_Regularizado \*** | 84.28 | 85.06 | 83.51 | 82.22 | 17.78 | **0.836** | 0.685 | 0.684 | 0.909 |
+| **SVM_Polinomial \*** | 84.22 | 83.91 | 84.54 | 82.95 | 17.05 | **0.834** | 0.684 | 0.684 | 0.920 |
+| **XGBoost \*** | 83.71 | 83.91 | 83.51 | 82.02 | 17.98 | **0.830** | 0.673 | 0.673 | 0.894 |
+| **Red_Neuronal \*** | 83.65 | 82.76 | 84.54 | 82.76 | 17.24 | **0.828** | 0.673 | 0.673 | 0.890 |
+| **Ensamble_Stacking \*** | 83.25 | 85.06 | 81.44 | 80.43 | 19.57 | **0.827** | 0.664 | 0.663 | 0.877 |
+| **Weighted_Heuristic** | 82.68 | 83.91 | 81.44 | 80.22 | 19.78 | **0.820** | 0.653 | 0.652 | 0.822 |
+| **Stacked Autoencoder - DNN** | 82.10 | 82.76 | 81.44 | 80.00 | 20.00 | **0.814** | 0.641 | 0.641 | 0.903 |
 
-#### Unbalanced Scenario (Original Class Counts: 87 TP vs. 97 FP)
+#### Unbalanced Scenario (Original Class Counts: 87 `Homologo_Valido` vs. 97 `Hit_Espurio`)
 
 | Model | Balanced Acc. (%) | Sensitivity (%) | Specificity (%) | Precision (%) | FDR (%) | F1 Score | MCC | Kappa | ROC-AUC |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Weighted_Heuristic** | 88.86 | 83.91 | 93.81 | 92.41 | 7.59 | **0.880** | 0.784 | 0.781 | 0.921 |
-| **Ensamble_Stacking** | 88.35 | 83.91 | 92.78 | 91.25 | 8.75 | **0.874** | 0.772 | 0.770 | **0.935** |
-| **LDA** | 87.26 | 82.76 | 91.75 | 90.00 | 10.00 | **0.862** | 0.750 | 0.748 | 0.922 |
-| **NaiveBayes (`nb`)** | 86.56 | 79.31 | 93.81 | 92.00 | 8.00 | **0.852** | 0.743 | 0.736 | **0.934** |
-| **ElasticNet (`glmnet`)** | 85.77 | 83.91 | 87.63 | 85.88 | 14.12 | **0.849** | 0.716 | 0.716 | 0.930 |
-| **Red_Neuronal (`nnet`) \*** | 84.56 | 80.46 | 88.66 | 86.42 | 13.58 | **0.833** | 0.695 | 0.694 | 0.921 |
-| **XGBoost** | 84.56 | 80.46 | 88.66 | 86.42 | 13.58 | **0.833** | 0.695 | 0.694 | 0.918 |
-| **SVM_Polinomial (`svmPoly`) \*** | 83.03 | 90.80 | 75.26 | 76.70 | 23.30 | **0.832** | 0.664 | 0.654 | 0.930 |
+| **NaiveBayes \*** | 85.25 | 83.91 | 86.60 | 84.88 | 15.12 | **0.844** | 0.706 | 0.705 | 0.874 |
+| **LDA** | 85.19 | 82.76 | 87.63 | 85.71 | 14.29 | **0.842** | 0.706 | 0.705 | 0.857 |
+| **MLP_Regularizado** | 84.74 | 83.91 | 85.57 | 83.91 | 16.09 | **0.839** | 0.695 | 0.695 | 0.899 |
+| **SVM_Polinomial** | 84.68 | 82.76 | 86.60 | 84.71 | 15.29 | **0.837** | 0.695 | 0.694 | 0.885 |
+| **Consenso_7_Modelos \*** | 84.68 | 82.76 | 86.60 | 84.71 | 15.29 | **0.837** | 0.695 | 0.694 | 0.867 |
+| **Red_Neuronal** | 84.16 | 82.76 | 85.57 | 83.72 | 16.28 | **0.832** | 0.684 | 0.684 | 0.887 |
+| **ElasticNet \*** | 84.10 | 81.61 | 86.60 | 84.52 | 15.48 | **0.830** | 0.684 | 0.683 | 0.887 |
+| **Ensamble_Stacking** | 83.19 | 83.91 | 82.47 | 81.11 | 18.89 | **0.825** | 0.663 | 0.663 | 0.868 |
+| **Red_Neuronal_Bag \*** | 83.13 | 82.76 | 83.51 | 81.82 | 18.18 | **0.823** | 0.662 | 0.662 | 0.883 |
+| **Weighted_Heuristic** | 82.68 | 83.91 | 81.44 | 80.22 | 19.78 | **0.820** | 0.653 | 0.652 | 0.822 |
+| **XGBoost** | 83.41 | 78.16 | 88.66 | 86.08 | 13.92 | **0.819** | 0.674 | 0.671 | 0.884 |
+| **Stacked Autoencoder - DNN \*** | 81.53 | 81.61 | 81.44 | 79.78 | 20.22 | **0.807** | 0.630 | 0.630 | 0.880 |
 
 ## 8. Data Sources and License
 
